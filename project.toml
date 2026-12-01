@@ -113,7 +113,8 @@ records = "integer"
 accent = "#2a7f62"
 # The menu order; the first one (Today) opens when the page starts. "overview" is the project's own
 # (ui/dashboards/), the others (Sleep, Health, Workouts) come from fitdata-garmin
-# (apps/fitdata_garmin/dashboards/).
+# (apps/fitdata_garmin/dashboards/). fitdata-garmin's "workout" (one workout in detail) is not in
+# the menu (menu: false): a row of Workouts opens it.
 dashboards = ["overview", "sleep", "health", "workouts"]
 # Every job rebuilds the index, so the dashboard data is rebuilt after each of them.
 refresh_after = ["fitdata-garmin.activities", "fitdata-garmin.today", "fitdata-garmin.daily", "fitdata-garmin.backfill"]

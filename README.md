@@ -287,7 +287,7 @@ With `--json`, errors are one JSON line on stderr: `{"error", "kind", "exit_code
 
 ## Dashboards
 
-Four web pages, shown by **[my-easy-ui](https://github.com/josep-reyero/my-easy-ui)**. Each one
+Four web pages in the menu, and a page for each workout, shown by **[my-easy-ui](https://github.com/josep-reyero/my-easy-ui)**. Each one
 answers one question and leads with the chosen day's few numbers, each with Garmin's word for it
 and an arrow against your usual (the average of the days before it, once there are 3), then a few
 charts, from a phone to a wide screen:
@@ -298,6 +298,7 @@ charts, from a phone to a wide screen:
 | **Sleep** | How did I sleep last night, and how have my nights gone? |
 | **Health** | Are my stress, Body Battery, resting heart rate, HRV and weight where they usually are? |
 | **Workouts** | What did I do, and how is training going? Recent workouts, time per week and by sport, load, VO2 max, steps and intensity minutes. |
+| **Workout** | How did this workout go? Opened by clicking a workout: its numbers, heart rate second by second and time in each zone, pace or speed, elevation, cadence and power, laps (a swim's intervals, a strength session's sets), power zones of a ride and running dynamics, each only when the workout has it. Charts zoom: drag across one, or pinch on a phone. |
 
 **Today** is the project's own page ([`ui/dashboards/overview.yaml`](ui/dashboards/overview.yaml)),
 where fitdata-garmin adds its readings and charts; the others come with the app
@@ -316,12 +317,14 @@ for previewing them with made-up sample data and pointing them at your archive.
 | ![Today](ui/screenshots/overview.png) | ![Sleep](ui/screenshots/sleep.png) |
 | ![Health](ui/screenshots/health.png) | ![Workouts](ui/screenshots/workouts.png) |
 | ![Health, dark](ui/screenshots/health-dark.png) | ![Workouts with a new watch: no workouts yet, the training numbers already there](ui/screenshots/workouts-new-watch.png) |
+| ![One run: its numbers, heart rate and zones, pace, elevation, cadence, power, laps and running dynamics](ui/screenshots/workout-run.png) | ![One ride, dark: speed, power, power zones and best power for each duration](ui/screenshots/workout-ride-dark.png) |
 
 <p>
 <img src="ui/screenshots/overview-phone.png" alt="Today on a phone" width="195">
 <img src="ui/screenshots/sleep-phone-dark.png" alt="Sleep on a phone, dark" width="195">
 <img src="ui/screenshots/workouts-phone.png" alt="Workouts on a phone" width="195">
 <img src="ui/screenshots/health-new-watch-phone.png" alt="Health on a phone with a new watch" width="195">
+<img src="ui/screenshots/workout-swim-phone.png" alt="A pool swim on a phone: pace per 100 m, heart rate with gaps, intervals" width="195">
 </p>
 
 ![Today on a wide screen](ui/screenshots/overview-wide.png)

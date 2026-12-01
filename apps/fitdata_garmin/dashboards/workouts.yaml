@@ -72,14 +72,14 @@ queries:
              CASE WHEN v.now IS NOT NULL THEN 'Running fitness' END AS vo2_word
       FROM sel LEFT JOIN garmin_training t ON t.date = sel.d LEFT JOIN last_load l, usual u, vo2 v
 
-  # Every app's activities in the period, the latest first.
+  # Every app's activities in the period, the latest first; each row opens that workout's page.
   recent:
     sql: |
       WITH sel AS (
         SELECT min(:day, (SELECT max(d) FROM (SELECT max(date) AS d FROM days WHERE has_data = 1
                                               UNION ALL SELECT max(date) FROM activities))) AS d
       )
-      SELECT date AS day,
+      SELECT id AS activity_id, date AS day,
              upper(substr(replace(coalesce(type, 'activity'), '_', ' '), 1, 1))
                || substr(replace(coalesce(type, 'activity'), '_', ' '), 2) AS sport,
              duration_s AS duration, nullif(distance_m, 0) AS distance, avg_hr,
@@ -220,15 +220,16 @@ layout:
       better: higher
       note: vo2_word
       hide_empty: true
-
-  - - type: stat
+    # A page without workouts (yet, or in this period) says so in the same row, so Garmin's
+    # first numbers never stand alone.
+    - type: stat
       title: No workouts recorded yet
       id: no-workouts
       class: [training, empty-note]
       query: no_workouts
       value: line
       hide_empty: true
-  - - type: stat
+    - type: stat
       title: No workouts in this period
       id: none-in-period
       class: [training, empty-note]
@@ -242,7 +243,8 @@ layout:
       class: training
       query: recent
       limit: 15
-      phone: scroll
+      phone: cards
+      row_link: {dashboard: workout, set: {activity: activity_id}}
       hide_empty: true
       columns:
         - {column: day, label: Date, format: date}

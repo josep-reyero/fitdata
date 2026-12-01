@@ -63,8 +63,9 @@ timeout = "3h"                           # about 35 throttled calls per day of h
 [ui]
 # Whole dashboards, in dashboards/<slug>.yaml. They read the shared views days and activities (so
 # another app's days and activities show up in them too) and this app's detail tables below (every
-# one but garmin_files; the track, for route maps, included).
-dashboards = ["sleep", "health", "workouts"]
+# one but garmin_files; the track, for route maps, included). "workout" is one workout in detail:
+# it stays out of the menu (menu: false) and opens from a row of Workouts.
+dashboards = ["sleep", "health", "workouts", "workout"]
 tables = ["garmin_sleep", "garmin_daily", "garmin_training", "garmin_body_battery_events", "garmin_samples",
           "garmin_sleep_stages", "garmin_activities", "garmin_activity_samples", "garmin_activity_hr_zones",
           "garmin_activity_laps", "garmin_activity_track", "garmin_activity_power_zones",

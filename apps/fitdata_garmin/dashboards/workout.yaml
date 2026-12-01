@@ -1,0 +1,824 @@
+spec: easy-ui/v1
+title: Workout
+description: >-
+  One workout in detail: its numbers, heart rate, pace and laps.
+menu: false                    # opened from a row of Workouts (or its list here), not from the menu
+back: workouts
+
+params:
+  activity:
+    type: id
+    kind: integer
+    label: Workout
+    choices: workout_list
+
+# Every query reads one workout (:activity, always bound) and returns no rows when none is chosen,
+# so each part of the page is left out until there is something to show. A workout's samples are
+# every second for recent workouts (about 10,800 rows for 3 hours); a chart of them keeps every
+# row up to 12,000 and every 2nd, 3rd... beyond that, so zooming in still shows the detail.
+# kind sorts a workout into the way its pace is read: on foot (min/km), swimming (min/100 m),
+# riding (km/h) and other.
+queries:
+  # The list to pick from: the 60 most recent workouts and the one shown.
+  workout_list:
+    sql: |
+      SELECT id,
+             CAST(strftime('%d', date) AS INTEGER) || ' '
+               || substr('JanFebMarAprMayJunJulAugSepOctNovDec', 1 + 3 * (strftime('%m', date) - 1), 3) || ' '
+               || strftime('%Y', date) || ' · '
+               || upper(substr(replace(coalesce(type, 'activity'), '_', ' '), 1, 1))
+               || substr(replace(coalesce(type, 'activity'), '_', ' '), 2)
+               || coalesce(' · ' || CASE WHEN duration_s >= 3600
+                                         THEN CAST(duration_s / 3600 AS INTEGER) || ' h '
+                                              || printf('%02d', CAST(duration_s AS INTEGER) % 3600 / 60) || ' min'
+                                         ELSE max(1, CAST(round(duration_s / 60.0) AS INTEGER)) || ' min' END, '') AS label
+      FROM activities
+      WHERE id = :activity OR id IN (SELECT id FROM activities ORDER BY start_local DESC, id DESC LIMIT 60)
+      ORDER BY start_local DESC, id DESC
+
+  # The workout as one line: its name, day and clock times, and where.
+  shown:
+    sql: |
+      SELECT coalesce(name, upper(substr(replace(type, '_', ' '), 1, 1)) || substr(replace(type, '_', ' '), 2), 'Workout')
+               || ' · ' || substr('SunMonTueWedThuFriSat', 1 + 3 * strftime('%w', date), 3) || ' '
+               || CAST(strftime('%d', date) AS INTEGER) || ' '
+               || substr('JanFebMarAprMayJunJulAugSepOctNovDec', 1 + 3 * (strftime('%m', date) - 1), 3) || ' '
+               || strftime('%Y', date)
+               || coalesce(', ' || substr(start_local, 12, 5)
+                           || coalesce('–' || strftime('%H:%M', start_local, '+' || CAST(round(elapsed_s) AS INTEGER) || ' seconds'), ''), '')
+               || coalesce(' · ' || location, '') AS line
+      FROM activities WHERE id = :activity
+
+  # Weather, gear and new personal records, as one quiet line (none of them is always there).
+  conditions:
+    sql: |
+      WITH w AS (
+        SELECT CAST(round(temperature_c) AS INTEGER) || ' °C'
+                 || coalesce(', feels like ' || CAST(round(feels_like_c) AS INTEGER) || ' °C', '')
+                 || coalesce(', ' || lower(condition), '')
+                 || coalesce(', wind ' || CAST(round(wind_speed_kmh) AS INTEGER) || ' km/h' || coalesce(' ' || wind_direction, ''), '')
+                 AS text
+        FROM garmin_activity_weather WHERE activity_id = :activity AND temperature_c IS NOT NULL
+      ),
+      g AS (
+        SELECT group_concat(name || coalesce(' (' || lower(type) || ')', ''), ', ') AS text
+        FROM garmin_activity_gear WHERE activity_id = :activity AND name IS NOT NULL
+      ),
+      r AS (
+        SELECT 'personal record' || CASE WHEN count(*) > 1 THEN 's' ELSE '' END || ': '
+                 || group_concat(record || ' in ' || CASE WHEN value >= 3600
+                                                          THEN printf('%d:%02d:%02d', CAST(value AS INTEGER) / 3600, CAST(value AS INTEGER) % 3600 / 60, CAST(value AS INTEGER) % 60)
+                                                          ELSE printf('%d:%02d', CAST(value AS INTEGER) / 60, CAST(value AS INTEGER) % 60) END, ', ')
+                 AS text
+        FROM garmin_activity_personal_records WHERE activity_id = :activity AND record IS NOT NULL AND unit = 's'
+        HAVING count(*) > 0
+      ),
+      parts AS (
+        SELECT 1 AS n, text FROM w UNION ALL SELECT 2, text FROM g UNION ALL SELECT 3, text FROM r
+      )
+      SELECT upper(substr(group_concat(text, ' · '), 1, 1)) || substr(group_concat(text, ' · '), 2) AS line
+      FROM (SELECT text FROM parts WHERE text IS NOT NULL ORDER BY n)
+      HAVING count(*) > 0
+
+  # The headline numbers. Each tile is left out when its number is missing, and two tiles move
+  # between the rows so neither row is ever a lone tile: Time joins the effort row of a workout
+  # without distance, and Calories the distance row of one without heart rate, power or effect.
+  head:
+    sql: |
+      WITH a AS (
+        SELECT *, nullif(distance_m, 0) AS dist,
+               CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    ELSE 'other' END AS kind,
+               (avg_hr IS NOT NULL OR avg_power IS NOT NULL OR aerobic_te IS NOT NULL OR training_load IS NOT NULL) AS effort
+        FROM activities WHERE id = :activity
+      ),
+      p AS (
+        SELECT a.*, g.normalized_power,
+               CASE WHEN a.kind = 'foot' AND a.avg_speed_mps > 0 THEN CAST(round(1000.0 / a.avg_speed_mps) AS INTEGER)
+                    WHEN a.kind = 'swim' AND a.avg_speed_mps > 0 THEN CAST(round(100.0 / a.avg_speed_mps) AS INTEGER) END AS pace_s
+        FROM a LEFT JOIN garmin_activities g ON g.activity_id = a.id
+      )
+      SELECT CASE WHEN dist IS NOT NULL THEN duration_s END AS time_moved,
+             CASE WHEN dist IS NULL THEN duration_s END AS time_still,
+             CASE WHEN kind = 'swim' THEN CAST(round(dist) AS INTEGER) || ' m' ELSE dist END AS distance,
+             CASE WHEN dist IS NOT NULL AND pace_s IS NOT NULL
+                  THEN printf('%d:%02d', pace_s / 60, pace_s % 60) || CASE WHEN kind = 'foot' THEN ' /km' ELSE '' END END AS pace,
+             CASE WHEN dist IS NOT NULL AND kind = 'swim' AND pace_s IS NOT NULL THEN 'per 100 m' END AS pace_word,
+             CASE WHEN dist IS NOT NULL AND kind IN ('ride', 'other') AND avg_speed_mps > 0
+                  THEN round(avg_speed_mps * 3.6, 1) END AS speed,
+             CASE WHEN dist IS NOT NULL AND kind IN ('ride', 'other') AND avg_speed_mps > 0 THEN 'km/h' END AS speed_word,
+             CASE WHEN dist IS NOT NULL AND ascent_m >= 1 THEN CAST(round(ascent_m) AS INTEGER) || ' m' END AS climb,
+             CASE WHEN dist IS NOT NULL AND ascent_m >= 1 AND descent_m IS NOT NULL
+                  THEN CAST(round(descent_m) AS INTEGER) || ' m down' END AS climb_word,
+             CASE WHEN effort OR dist IS NULL THEN calories END AS calories,
+             CASE WHEN NOT effort AND dist IS NOT NULL THEN calories END AS calories_moved,
+             'kcal' AS calories_word,
+             avg_hr AS hr,
+             CASE WHEN max_hr IS NOT NULL THEN 'Average · max ' || CAST(round(max_hr) AS INTEGER) END AS hr_word,
+             avg_power AS power,
+             'Watts' || coalesce(' · ' || CAST(round(normalized_power) AS INTEGER) || ' normalized', ' on average') AS power_word,
+             aerobic_te AS effect,
+             replace(upper(substr(replace(te_label, '_', ' '), 1, 1)) || lower(substr(replace(te_label, '_', ' '), 2)),
+                     'Vo2max', 'VO2 max') AS effect_word,
+             training_load AS load
+      FROM p
+
+  # Heart rate through the workout against its average; a moment without a reading stays a gap.
+  heart:
+    sql: |
+      WITH s AS (
+        SELECT at, heart_rate, row_number() OVER (ORDER BY t) - 1 AS n, count(*) OVER () AS total
+        FROM garmin_activity_samples WHERE activity_id = :activity
+      )
+      SELECT at, heart_rate AS "Heart rate",
+             coalesce((SELECT avg_hr FROM activities WHERE id = :activity),
+                      (SELECT round(avg(heart_rate)) FROM garmin_activity_samples WHERE activity_id = :activity)) AS average
+      FROM s
+      WHERE n % (1 + total / 12001) = 0
+        AND EXISTS (SELECT 1 FROM garmin_activity_samples WHERE activity_id = :activity AND heart_rate IS NOT NULL)
+      ORDER BY n
+
+  # Time in each heart-rate zone, its beats per minute and its share of the time with a reading.
+  zones:
+    sql: |
+      WITH z AS (
+        SELECT zone, low_bpm, high_bpm, seconds, sum(seconds) OVER () AS total
+        FROM garmin_activity_hr_zones WHERE activity_id = :activity
+      )
+      SELECT 'Z' || zone || ' · ' || CAST(round(100.0 * seconds / total) AS INTEGER) || '%' || char(10)
+               || low_bpm || coalesce('–' || high_bpm, '+') AS zone,
+             seconds AS "Time"
+      FROM z WHERE total > 0
+      ORDER BY zone
+
+  # Pace on foot (seconds per km), averaged over the moving seconds of 11; a stop is a gap, not a
+  # slow pace.
+  pace:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      ),
+      s AS (
+        SELECT at, speed_mps,
+               avg(nullif(speed_mps, 0)) OVER (ORDER BY t RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) AS v,
+               row_number() OVER (ORDER BY t) - 1 AS n, count(*) OVER () AS total
+        FROM garmin_activity_samples WHERE activity_id = :activity
+      )
+      SELECT at, CASE WHEN speed_mps > 0 AND v >= 0.5 THEN round(1000.0 / v) END AS "Pace"
+      FROM s
+      WHERE n % (1 + total / 12001) = 0
+        AND (SELECT kind FROM k) = 'foot'
+        AND EXISTS (SELECT 1 FROM garmin_activity_samples WHERE activity_id = :activity AND speed_mps > 0)
+      ORDER BY n
+
+  # A swim's pace (seconds per 100 m), length by length; the rests at the wall are gaps.
+  swim_pace:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      ),
+      s AS (
+        SELECT at, speed_mps,
+               avg(nullif(speed_mps, 0)) OVER (ORDER BY t RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) AS v,
+               row_number() OVER (ORDER BY t) - 1 AS n, count(*) OVER () AS total
+        FROM garmin_activity_samples WHERE activity_id = :activity
+      )
+      SELECT at, CASE WHEN speed_mps > 0 AND v >= 0.2 THEN round(100.0 / v) END AS "Pace"
+      FROM s
+      WHERE n % (1 + total / 12001) = 0
+        AND (SELECT kind FROM k) = 'swim'
+        AND EXISTS (SELECT 1 FROM garmin_activity_samples WHERE activity_id = :activity AND speed_mps > 0)
+      ORDER BY n
+
+  # Speed of a ride (or of any other workout that moves), km/h averaged over the moving seconds of
+  # 11; a stop is a gap.
+  speed:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      ),
+      s AS (
+        SELECT at, speed_mps, avg(nullif(speed_mps, 0)) OVER (ORDER BY t RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) AS v,
+               row_number() OVER (ORDER BY t) - 1 AS n, count(*) OVER () AS total
+        FROM garmin_activity_samples WHERE activity_id = :activity
+      )
+      SELECT at, CASE WHEN speed_mps > 0 THEN round(v * 3.6, 1) END AS "Speed"
+      FROM s
+      WHERE n % (1 + total / 12001) = 0
+        AND (SELECT kind FROM k) IN ('ride', 'other')
+        AND EXISTS (SELECT 1 FROM garmin_activity_samples WHERE activity_id = :activity AND speed_mps > 0)
+      ORDER BY n
+
+  # Altitude, when the workout climbed or dropped at least 5 m.
+  elevation:
+    sql: |
+      WITH s AS (
+        SELECT at, altitude_m, row_number() OVER (ORDER BY t) - 1 AS n, count(*) OVER () AS total,
+               max(altitude_m) OVER () - min(altitude_m) OVER () AS span
+        FROM garmin_activity_samples WHERE activity_id = :activity
+      )
+      SELECT at, round(altitude_m, 1) AS "Elevation"
+      FROM s
+      WHERE n % (1 + total / 12001) = 0 AND span >= 5
+      ORDER BY n
+
+  # Cadence: steps per minute on foot, revolutions per minute on a bike, averaged over 5 seconds;
+  # coasting is a gap.
+  cadence_foot:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      ),
+      s AS (
+        SELECT at, cadence, avg(nullif(cadence, 0)) OVER (ORDER BY t RANGE BETWEEN 2 PRECEDING AND 2 FOLLOWING) AS v,
+               row_number() OVER (ORDER BY t) - 1 AS n, count(*) OVER () AS total
+        FROM garmin_activity_samples WHERE activity_id = :activity
+      )
+      SELECT at, CASE WHEN cadence > 0 THEN round(v, 1) END AS "Cadence"
+      FROM s
+      WHERE n % (1 + total / 12001) = 0
+        AND (SELECT kind FROM k) = 'foot'
+        AND EXISTS (SELECT 1 FROM garmin_activity_samples WHERE activity_id = :activity AND cadence > 0)
+      ORDER BY n
+
+  cadence_ride:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      ),
+      s AS (
+        SELECT at, cadence, avg(nullif(cadence, 0)) OVER (ORDER BY t RANGE BETWEEN 2 PRECEDING AND 2 FOLLOWING) AS v,
+               row_number() OVER (ORDER BY t) - 1 AS n, count(*) OVER () AS total
+        FROM garmin_activity_samples WHERE activity_id = :activity
+      )
+      SELECT at, CASE WHEN cadence > 0 THEN round(v, 1) END AS "Cadence"
+      FROM s
+      WHERE n % (1 + total / 12001) = 0
+        AND (SELECT kind FROM k) IN ('ride', 'other')
+        AND EXISTS (SELECT 1 FROM garmin_activity_samples WHERE activity_id = :activity AND cadence > 0)
+      ORDER BY n
+
+  # Power (a ride's, or running power), averaged over 5 seconds.
+  power:
+    sql: |
+      WITH s AS (
+        SELECT at, power_w, avg(power_w) OVER (ORDER BY t RANGE BETWEEN 2 PRECEDING AND 2 FOLLOWING) AS v,
+               row_number() OVER (ORDER BY t) - 1 AS n, count(*) OVER () AS total
+        FROM garmin_activity_samples WHERE activity_id = :activity
+      )
+      SELECT at, CASE WHEN power_w IS NOT NULL THEN round(v) END AS "Power"
+      FROM s
+      WHERE n % (1 + total / 12001) = 0
+        AND EXISTS (SELECT 1 FROM garmin_activity_samples WHERE activity_id = :activity AND power_w > 0)
+      ORDER BY n
+
+  # A ride's time in each power zone (the top one open-ended) and its best average power over 5 s
+  # to 5 h.
+  power_zones:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      ),
+      z AS (
+        SELECT zone, low_w, high_w, seconds, sum(seconds) OVER () AS total, max(zone) OVER () AS top
+        FROM garmin_activity_power_zones WHERE activity_id = :activity
+      )
+      SELECT 'Z' || zone || ' · ' || CAST(round(100.0 * seconds / total) AS INTEGER) || '%' || char(10)
+               || low_w || CASE WHEN zone = top OR high_w IS NULL THEN '+' ELSE '–' || high_w END AS zone,
+             seconds AS "Time"
+      FROM z
+      WHERE total > 0 AND (SELECT kind FROM k) = 'ride'
+      ORDER BY zone
+
+  power_curve:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      )
+      SELECT CASE WHEN duration_s < 60 THEN duration_s || ' s'
+                  WHEN duration_s % 3600 = 0 THEN (duration_s / 3600) || ' h'
+                  ELSE (duration_s / 60) || ' min' END AS duration,
+             round(power_w) AS "Best power"
+      FROM garmin_activity_power_curve
+      WHERE activity_id = :activity AND duration_s >= 5
+        AND (SELECT kind FROM k) = 'ride'
+      ORDER BY duration_s
+
+  # Laps (2 or more), in three shapes so each shows only what its sport has, narrow enough for a
+  # phone: on foot (pace per km), a swim (its intervals, pace per 100 m and the rest
+  # after each), a ride (speed and power). A strength session shows its sets instead.
+  laps_foot:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      ),
+      l AS (
+        SELECT l.*, CAST(round(l.duration_s) AS INTEGER) AS d,
+               CAST(round(1000.0 / nullif(l.avg_speed_mps, 0)) AS INTEGER) AS p
+        FROM garmin_activity_laps l WHERE l.activity_id = :activity
+      )
+      SELECT CASE type WHEN 'warmup' THEN 'Warm-up' WHEN 'cooldown' THEN 'Cool-down' WHEN 'rest' THEN 'Rest'
+                       WHEN 'recovery' THEN 'Recovery' ELSE CAST(lap AS TEXT) END AS lap,
+             CASE WHEN d >= 3600 THEN printf('%d:%02d:%02d', d / 3600, d % 3600 / 60, d % 60)
+                  ELSE printf('%d:%02d', d / 60, d % 60) END AS time,
+             nullif(distance_m, 0) AS distance,
+             CASE WHEN p IS NOT NULL AND p < 3600 THEN printf('%d:%02d', p / 60, p % 60) END AS pace,
+             avg_hr
+      FROM l
+      WHERE (SELECT kind FROM k) = 'foot'
+        AND (SELECT count(*) FROM l) >= 2
+      ORDER BY l.lap
+
+  laps_swim:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      ),
+      l AS (
+        SELECT * FROM garmin_activity_laps WHERE activity_id = :activity
+      ),
+      i AS (
+        SELECT l.*, row_number() OVER (ORDER BY lap) AS n, CAST(round(duration_s) AS INTEGER) AS d,
+               CAST(round(100.0 / nullif(avg_speed_mps, 0)) AS INTEGER) AS p,
+               (SELECT CAST(round(r.duration_s) AS INTEGER) FROM l r WHERE r.lap = l.lap + 1 AND r.type = 'rest') AS rest
+        FROM l WHERE coalesce(type, '') <> 'rest' AND distance_m > 0
+      )
+      SELECT n AS interval, CAST(round(distance_m) AS INTEGER) AS distance,
+             printf('%d:%02d', d / 60, d % 60) AS time,
+             CASE WHEN p IS NOT NULL THEN printf('%d:%02d', p / 60, p % 60) END AS pace,
+             avg_hr,
+             CASE WHEN rest IS NOT NULL THEN rest || ' s' END AS rest
+      FROM i
+      WHERE (SELECT kind FROM k) = 'swim'
+        AND (SELECT count(*) FROM i) >= 2
+      ORDER BY n
+
+  laps_ride:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      ),
+      l AS (
+        SELECT l.*, CAST(round(l.duration_s) AS INTEGER) AS d
+        FROM garmin_activity_laps l WHERE l.activity_id = :activity
+      )
+      SELECT lap,
+             CASE WHEN d >= 3600 THEN printf('%d:%02d:%02d', d / 3600, d % 3600 / 60, d % 60)
+                  ELSE printf('%d:%02d', d / 60, d % 60) END AS time,
+             nullif(distance_m, 0) AS distance,
+             round(avg_speed_mps * 3.6, 1) AS speed,
+             avg_hr, avg_power AS power
+      FROM l
+      WHERE (SELECT kind FROM k) IN ('ride', 'other')
+        AND (SELECT count(*) FROM l WHERE distance_m > 0) >= 2
+      ORDER BY l.lap
+
+  # A strength session's sets (the rests between them left out).
+  sets:
+    sql: |
+      SELECT coalesce(exercise, category, 'Set') AS exercise, reps, weight_kg AS weight,
+             CASE WHEN duration_s IS NOT NULL
+                  THEN printf('%d:%02d', CAST(round(duration_s) AS INTEGER) / 60, CAST(round(duration_s) AS INTEGER) % 60) END AS time
+      FROM garmin_activity_sets
+      WHERE activity_id = :activity AND coalesce(type, 'active') <> 'rest'
+      ORDER BY set_number
+
+  # Running dynamics: the workout's averages, on foot only.
+  dynamics:
+    sql: |
+      WITH k AS (
+        SELECT CASE WHEN type LIKE '%swim%' THEN 'swim'
+                    WHEN type LIKE '%run%' OR type LIKE '%walk%' OR type LIKE '%hik%' OR type LIKE '%trek%' THEN 'foot'
+                    WHEN type LIKE '%cycl%' OR type LIKE '%bik%' OR type LIKE '%ride%' THEN 'ride'
+                    WHEN type LIKE '%strength%' THEN 'strength'
+                    ELSE 'other' END AS kind
+        FROM activities WHERE id = :activity
+      )
+      SELECT g.avg_ground_contact_ms AS contact, 'Milliseconds per step' AS contact_word,
+             g.avg_ground_contact_balance_left_pct / 100.0 AS balance,
+             CASE WHEN g.avg_ground_contact_balance_left_pct IS NOT NULL
+                  THEN printf('Left foot · right %.1f%%', 100 - g.avg_ground_contact_balance_left_pct) END AS balance_word,
+             g.avg_vertical_oscillation_cm AS bounce, 'Centimetres of bounce' AS bounce_word,
+             g.avg_vertical_ratio_pct / 100.0 AS ratio, 'Bounce for the stride' AS ratio_word,
+             CASE WHEN g.avg_stride_length_m IS NOT NULL THEN printf('%.2f m', g.avg_stride_length_m) END AS stride
+      FROM garmin_activities g
+      WHERE g.activity_id = :activity AND (SELECT kind FROM k) = 'foot'
+
+  # The page's one line of notes, once a workout is shown.
+  notes:
+    sql: |
+      SELECT 'Drag across a chart to zoom in (pinch on a phone), double-click to see all of it again. '
+               || 'Pace, speed, cadence and power are averaged over a few seconds. Training effect and load are Garmin''s own.'
+               AS line
+      FROM activities WHERE id = :activity
+
+layout:
+  - - type: controls
+    - type: stat
+      title: Shown workout
+      id: shown-workout
+      class: dayline
+      query: shown
+      value: line
+      hide_empty: true
+
+  - - type: stat
+      title: Conditions
+      id: conditions
+      class: dayline
+      query: conditions
+      value: line
+      hide_empty: true
+
+  # What was done: time, distance, pace or speed, climb.
+  - - type: stat
+      title: Time
+      id: time-moved
+      class: [activity, duration]
+      query: head
+      value: time_moved
+      format: duration
+      hide_empty: true
+    - type: stat
+      title: Distance
+      id: distance
+      class: [activity, figure]
+      query: head
+      value: distance
+      format: distance
+      hide_empty: true
+    - type: stat
+      title: Pace
+      id: pace
+      class: [activity, figure]
+      query: head
+      value: pace
+      note: pace_word
+      hide_empty: true
+    - type: stat
+      title: Speed
+      id: speed
+      class: activity
+      query: head
+      value: speed
+      format: decimal1
+      note: speed_word
+      hide_empty: true
+    - type: stat
+      title: Elevation gain
+      id: climb
+      class: [activity, figure]
+      query: head
+      value: climb
+      note: climb_word
+      hide_empty: true
+    - type: stat
+      title: Calories
+      id: calories-moved
+      class: activity
+      query: head
+      value: calories_moved
+      format: integer
+      note: calories_word
+      hide_empty: true
+
+  # How hard: heart rate, power, calories and Garmin's effect and load.
+  - - type: stat
+      title: Time
+      id: time-still
+      class: [activity, duration]
+      query: head
+      value: time_still
+      format: duration
+      hide_empty: true
+    - type: stat
+      title: Heart rate
+      id: heart-rate
+      class: heart
+      query: head
+      value: hr
+      format: integer
+      note: hr_word
+      hide_empty: true
+    - type: stat
+      title: Power
+      id: power-avg
+      class: training
+      query: head
+      value: power
+      format: integer
+      note: power_word
+      hide_empty: true
+    - type: stat
+      title: Calories
+      id: calories
+      class: activity
+      query: head
+      value: calories
+      format: integer
+      note: calories_word
+      hide_empty: true
+    - type: stat
+      title: Training effect
+      id: effect
+      class: training
+      query: head
+      value: effect
+      format: decimal1
+      note: effect_word
+      hide_empty: true
+    - type: stat
+      title: Training load
+      id: load
+      class: training
+      query: head
+      value: load
+      format: integer
+      hide_empty: true
+
+  - - type: line
+      title: Heart rate
+      id: heart-line
+      class: heart
+      query: heart
+      x: at
+      y: Heart rate
+      format: integer
+      unit: bpm
+      reference: {column: average, label: Average}
+      readout: pointer
+      hide_empty: true
+    - type: bar
+      title: Time in heart-rate zones
+      id: heart-zones
+      class: [heart, zones]
+      query: zones
+      x: zone
+      y: Time
+      format: duration
+      readout: pointer
+      zoom: false
+      hide_empty: true
+
+  - - type: line
+      title: Pace
+      id: pace-line
+      class: activity
+      query: pace
+      x: at
+      y: Pace
+      format: pace
+      readout: pointer
+      hide_empty: true
+    - type: line
+      title: Pace
+      id: swim-pace-line
+      class: activity
+      query: swim_pace
+      x: at
+      y: Pace
+      format: duration
+      unit: per 100 m
+      readout: pointer
+      hide_empty: true
+    - type: line
+      title: Speed
+      id: speed-line
+      class: activity
+      query: speed
+      x: at
+      y: Speed
+      format: decimal1
+      unit: km/h
+      readout: pointer
+      hide_empty: true
+    - type: line
+      title: Elevation
+      id: elevation-line
+      class: body
+      query: elevation
+      x: at
+      y: Elevation
+      format: integer
+      unit: m
+      readout: pointer
+      hide_empty: true
+
+  - - type: line
+      title: Cadence
+      id: cadence-foot
+      class: activity
+      query: cadence_foot
+      x: at
+      y: Cadence
+      format: integer
+      unit: spm
+      step: 5
+      readout: pointer
+      hide_empty: true
+    - type: line
+      title: Cadence
+      id: cadence-ride
+      class: activity
+      query: cadence_ride
+      x: at
+      y: Cadence
+      format: integer
+      unit: rpm
+      step: 5
+      readout: pointer
+      hide_empty: true
+    - type: line
+      title: Power
+      id: power-line
+      class: training
+      query: power
+      x: at
+      y: Power
+      format: integer
+      unit: W
+      readout: pointer
+      hide_empty: true
+
+  - - type: bar
+      title: Time in power zones, watts
+      id: power-zones
+      class: [training, zones]
+      query: power_zones
+      x: zone
+      y: Time
+      format: duration
+      readout: pointer
+      zoom: false
+      hide_empty: true
+    - type: line
+      title: Best power for each duration
+      id: power-curve
+      class: training
+      query: power_curve
+      x: duration
+      y: Best power
+      format: integer
+      unit: W
+      readout: pointer
+      zoom: false
+      hide_empty: true
+
+  - - type: table
+      title: Laps, pace per km
+      id: laps-foot
+      class: [activity, compact]
+      query: laps_foot
+      phone: scroll
+      hide_empty: true
+      columns:
+        - {column: lap, label: Lap}
+        - {column: time, label: Time, format: duration}
+        - {column: distance, label: Distance, format: distance}
+        - {column: pace, label: Pace, format: pace}
+        - {column: avg_hr, label: Avg HR, format: integer}
+    - type: table
+      title: Intervals, pace per 100 m
+      id: laps-swim
+      class: [activity, compact]
+      query: laps_swim
+      phone: scroll
+      hide_empty: true
+      columns:
+        - {column: interval, label: Lap, format: integer}
+        - {column: distance, label: Metres, format: integer}
+        - {column: time, label: Time, format: duration}
+        - {column: pace, label: Pace, format: pace}
+        - {column: avg_hr, label: Avg HR, format: integer}
+        - {column: rest, label: Rest, format: duration}
+    - type: table
+      title: Laps
+      id: laps-ride
+      class: [activity, compact]
+      query: laps_ride
+      phone: scroll
+      hide_empty: true
+      columns:
+        - {column: lap, label: Lap, format: integer}
+        - {column: time, label: Time, format: duration}
+        - {column: distance, label: Distance, format: distance}
+        - {column: speed, label: km/h, format: decimal1}
+        - {column: avg_hr, label: Avg HR, format: integer}
+        - {column: power, label: Watts, format: integer}
+    - type: table
+      title: Sets
+      id: sets
+      class: [training, compact]
+      query: sets
+      phone: scroll
+      hide_empty: true
+      columns:
+        - {column: exercise, label: Exercise}
+        - {column: reps, label: Reps, format: integer}
+        - {column: weight, label: Weight kg, format: number}
+        - {column: time, label: Time, format: duration}
+
+  # Running dynamics (a run with a chest strap or a running pod).
+  - - type: stat
+      title: Ground contact
+      id: dyn-contact
+      class: training
+      query: dynamics
+      value: contact
+      format: integer
+      note: contact_word
+      hide_empty: true
+    - type: stat
+      title: Balance
+      id: dyn-balance
+      class: training
+      query: dynamics
+      value: balance
+      format: percent
+      note: balance_word
+      hide_empty: true
+    - type: stat
+      title: Vertical oscillation
+      id: dyn-bounce
+      class: training
+      query: dynamics
+      value: bounce
+      format: decimal1
+      note: bounce_word
+      hide_empty: true
+    - type: stat
+      title: Vertical ratio
+      id: dyn-ratio
+      class: training
+      query: dynamics
+      value: ratio
+      format: percent
+      note: ratio_word
+      hide_empty: true
+    - type: stat
+      title: Stride length
+      id: dyn-stride
+      class: [training, figure]
+      query: dynamics
+      value: stride
+      hide_empty: true
+
+  - - type: stat
+      title: Notes
+      id: notes
+      class: [notes, dayline]
+      query: notes
+      value: line
+      hide_empty: true

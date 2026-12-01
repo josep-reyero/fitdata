@@ -6,14 +6,34 @@ named read-only SQL queries and a layout of fixed components. The look is `theme
 small stylesheets in `styles/`; there is no JavaScript or HTML here, so you or your assistant can
 rewrite a dashboard without risk.
 
-Four pages, each answering one question, the most important thing first:
+Four pages in the menu, each answering one question, the most important thing first, and one
+page for a single workout, opened from Workouts:
 
 | Page | File | The question it answers |
 |---|---|---|
 | Today | `dashboards/overview.yaml` (the project's), with the sections of `../apps/fitdata_garmin/dashboards/overview-garmin.yaml` | How is my day? Sleep score, time asleep, overnight HRV and resting heart rate; training readiness, Body Battery, stress and steps, each with an arrow against your usual; last night stage by stage, Body Battery and stress, and heart rate through the day |
 | Sleep | `../apps/fitdata_garmin/dashboards/sleep.yaml` | How did I sleep? Score, time asleep against need, bed and wake times against your usual; last night as a timeline of stages next to what made the score; stages per night against your sleep need, the score with its 7-night average, and when you slept |
 | Health | `../apps/fitdata_garmin/dashboards/health.yaml` | Is my body where it usually is? Stress, Body Battery at wake, resting heart rate and HRV (and weight and fitness age once there are some); Body Battery and stress through the day and by day; resting heart rate with its 7-day average, HRV inside Garmin's baseline band, and weight |
-| Workouts | `../apps/fitdata_garmin/dashboards/workouts.yaml` | How is training going? Readiness, training status, the last 7 days' load against its optimal range and VO2 max; the recent workouts (date, sport, time, distance, average heart rate, Garmin's effect and load); time per week, by sport, and load against its range; steps per day and intensity minutes per week against their goals |
+| Workouts | `../apps/fitdata_garmin/dashboards/workouts.yaml` | How is training going? Readiness, training status, the last 7 days' load against its optimal range and VO2 max; the recent workouts (date, sport, time, distance, average heart rate, Garmin's effect and load), each opening its own page; time per week, by sport, and load against its range; steps per day and intensity minutes per week against their goals |
+| Workout | `../apps/fitdata_garmin/dashboards/workout.yaml` | How did this workout go? Its name, day, clock times, weather, gear and the personal records it set in two quiet lines; time, distance, pace or speed and climb; heart rate, power, calories and Garmin's effect and load; heart rate second by second against its average and the time in each heart-rate zone; pace or speed and elevation; cadence and power; a ride's power zones and best power for each duration; laps (a swim's intervals, a strength session's sets); running dynamics |
+
+**One workout.** Each row of Recent workouts (each card on a phone) opens the Workout page for
+that workout (`row_link`, with the row's `activity_id`); its address, `#/d/workout?activity=<id>`,
+can be reloaded, bookmarked or sent to another signed-in device. The page is left out of the menu
+(`menu: false`), has a "Back to Workouts" link, and a **Workout** list (date · sport · time) of
+the 60 most recent workouts, so it also works when opened on its own; without a workout, or with
+one the archive does not have, it says so and shows nothing else. Every part appears only when
+the workout has it (`hide_empty`): pace per km on foot, per 100 m in the pool, km/h on a bike;
+elevation only when the workout climbed; cadence and power only when recorded; power zones and
+the power curve for rides; a swim's intervals with the rest after each; a strength session's sets
+instead of laps; running dynamics for a run with a strap or pod. A tile the workout lacks is left
+out rather than shown as "—", and Time and Calories move between the two rows of tiles so neither
+row is ever a lone tile. A moment without heart rate (a swim's wrist reading under water) is a gap
+in the line, never zero. Times on the charts are clock times, the same as the line under the
+title ("07:43–08:24"), because the charts label a time axis as a time of day. Charts zoom: drag
+across one (pinch on a phone), double-click to see all of it. Each chart reads only the columns
+it draws, every second up to 12,000 samples (more than 3 hours) and every 2nd, 3rd... beyond
+that; pace, speed, cadence and power are averaged over a few seconds.
 
 **Who owns which page.** Today belongs to the project: it holds the Day control and the day
 shown, and two anchors (`{anchor: readings}`, `{anchor: charts}`) where each app adds its own
@@ -73,7 +93,9 @@ stage lanes, `stages` the stages of a stacked bar and `sports` the groups of spo
 `styles/20-look.css` sets the figures and the notes, and a few classes: `duration` keeps a
 duration figure ("7 h 41 min") on one line sized to its tile, `dayline` turns a stat into the
 quiet line that says which day a page shows, `empty-note` into the friendly line of a page with
-nothing yet, and `wide-band` keeps a band that covers much of its chart light. It sets no widths:
+nothing yet, `wide-band` keeps a band that covers much of its chart light, `figure` gives a
+figure written with its unit ("5:25 /km", "1500 m") the size of a number, and `compact` narrows
+the columns of a workout's laps and sets on a phone so the table fits its card. It sets no widths:
 easy-ui lays the rows out for every screen, from a phone to a wide monitor. Keep each page short:
 a row of up to six readings, each with one short line under it (Garmin's word, a goal, a unit),
 at most about five charts, one per question, two or three side by side, and one line of notes at
@@ -81,14 +103,16 @@ the end.
 
 ## Try it with the sample data
 
-`fixtures/fitdata-sample.db` is a small made-up index (about 6 MB): 120 days and 34 activities
+`fixtures/fitdata-sample.db` is a small made-up index (about 6 MB): 120 days and 36 activities
 with the same tables, views and columns as a real `fitdata.sqlite`, made from a fake archive with
 the files Garmin gives (sleep, stress, Body Battery, HRV, readiness, training status, weigh-ins
 and the rest), and readings through the day and night for the last 7 days. Its workouts have
 their samples and routes (every second for the last 14 days, every 10 seconds before), zones and
 laps: among them a 39-minute run with running dynamics, running power, its route, weather and
-shoes, a ride with power zones and a power curve, strength sessions with their sets, an interval
-run with its typed splits, a run with personal records, a run without heart rate, a hike with
+shoes, a ride with power zones and a power curve, strength sessions with their sets, a pool swim (distance and
+pace per 100 m, no GPS or altitude, heart rate with gaps), an activity of type "other" (time and
+heart rate only), an interval run with its typed splits, a run with personal records, a run
+without heart rate, a hike with
 Garmin's chart series only (no FIT file), and workouts whose zones come from the FIT or the
 account's zones, or whose laps, splits or sets come from the FIT. Every route lies in the open sea
 near 0 N 0 E. It includes the gaps a real archive has: days without the watch, a missing day, nights
@@ -175,8 +199,8 @@ Tips that keep the numbers honest:
   strength session no speed, a run with the strap off no heart rate): `hide_empty: true` again.
   Pace is `1000.0 / nullif(speed_mps, 0)` seconds per km; cadence is steps per minute on foot and
   revolutions per minute on a bike.
-- A route map reads `garmin_activity_track` for one `activity_id`. A query returns at most 5000
-  rows, so a workout longer than 80 minutes at one point a second needs every second or third
+- A route map reads `garmin_activity_track` for one `activity_id`. A query returns at most 20,000
+  rows, so a workout longer than about 5 hours at one point a second needs every second or third
   point (`AND t % 2 = 0`). Join `garmin_activity_samples` on `activity_id` and `t` to colour a
   route by heart rate or pace. An indoor workout has no route.
 - Weather, gear, personal records, power zones, sets and typed splits exist only where Garmin or
@@ -197,7 +221,10 @@ Tips that keep the numbers honest:
 - Times in seconds use `format: duration` ("7 h 07 min", never like a clock time); times of
   day use `format: clock`, with bedtimes counted from the midnight before the night (23:10 is
   83400, 00:30 is 88200) so they average and chart across midnight.
-- The menu order is `[ui] dashboards` in `../project.toml`; the first one opens at the start.
+- The menu order is `[ui] dashboards` in `../project.toml`; the first one opens at the start. A
+  page opened by links (Workout) has `menu: false` and stays out of it.
+- A page for one thing reads it through its `id` param, always bound (`WHERE id = :activity`),
+  and returns no rows without one, so its parts wait until something is chosen.
 - Read `days` and `activities`, never `days__rows` or `activities__rows`: the views are what every
   app shares (`source` says which app a row came from).
 - Give every component the `class:` of its family so its colour matches the other pages.
@@ -217,7 +244,9 @@ uv run python ui/fixtures/make_fixture.py --variant new-watch   # fixtures/new-w
 
 `screenshots/` holds pictures of every page made from these samples at twice the screen's
 density (`easy-ui screenshot` does that by default): a laptop (1440 px) in light, one in dark,
-phones (390 px), a wide screen (2200 px) and the new watch, shown in the project's README. Take
+phones (390 px), a wide screen (2200 px), the new watch, and three workouts (a run on a laptop, a
+pool swim on a phone, a ride in dark, each the whole page: `easy-ui screenshot workout --fixture
+--set activity=1000034 ...`), shown in the project's README. Take
 new ones from the samples only, never from a real index, for example
 `easy-ui screenshot sleep --fixture --width 1440 --height 1100 --out ui/screenshots/sleep.png`.
 
@@ -227,7 +256,10 @@ committed by mistake. Never put a real index in `fixtures/`.
 The tests check both samples against **fitdata**, put the pages together the way easy-ui does and
 run every query on both (`uv run python -m pytest tests/test_dashboards.py`): the panels that need
 more data must be empty for the new watch, Workouts must say what will appear, and no arrow may
-show without a usual. With **my-easy-ui** added, they also run `easy-ui compose`, `data build` and
+show without a usual. The Workout page is run for each kind of workout of the sample (a run, a
+ride with power, a strength session, a pool swim, an "other", a run without heart rate): each
+shows only its own parts, no row of tiles is a lone tile, its queries take the id only as a bound
+value, a long workout is thinned, and without a workout nothing but its list shows. With **my-easy-ui** added, they also run `easy-ui compose`, `data build` and
 `validate` (with no warnings) on both samples:
 
 ```sh
@@ -235,3 +267,6 @@ uv run --with-editable <path to my-easy-ui> python -m pytest tests/test_dashboar
 ```
 
 Without **my-easy-ui** installed (or with one that does not compose pages), those three are skipped.
+The pages need a **my-easy-ui** with row links, `id` controls and chart zoom (its commit 281fad1
+or later); **fitdata** does not install it, so the command above and `easy-ui` itself use the
+checkout you point them at.

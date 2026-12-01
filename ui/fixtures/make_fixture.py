@@ -17,12 +17,14 @@ garmin_activity_power_zones, garmin_activity_power_curve, garmin_activity_laps,
 garmin_activity_splits, garmin_activity_split_summaries, garmin_activity_sets,
 garmin_activity_weather, garmin_activity_gear, garmin_activity_personal_records).
 
-It covers 120 days (2026-01-05 to 2026-05-04) and about 30 activities, with the gaps a real
+It covers 120 days (2026-01-05 to 2026-05-04) and about 35 activities, with the gaps a real
 archive has: a few days without the watch, one day missing from the archive, nights without
 sleep or HRV data, a sick week without training, an activity without heart rate, a strength
-session without distance, a day without Body Battery, files that are empty, of the wrong shape
-or not JSON at all, and a last day that is still in progress (its series stop at 13:20). The
-series through the day are kept for the last 7 days only, so the file stays small.
+session without distance, a pool swim (distance and pace per 100 m, no GPS or altitude, no
+weather, wrist heart rate with gaps), an activity of type "other" (time and heart rate only),
+a day without Body Battery, files that are empty, of the wrong shape or not JSON at all, and a
+last day that is still in progress (its series stop at 13:20). The series through the day are
+kept for the last 7 days only, so the file stays small.
 
 Every workout has the files sync keeps for it: Garmin's summary, time in zones and laps
 (processed/summary.json, hr_zones.json, splits.json), its power zones, typed splits and their
@@ -121,7 +123,15 @@ KINDS = {
     "hiking": ("Hike", 3),
     "walking": ("Walk", 9),
     "strength_training": ("Strength", 29),
+    "lap_swimming": ("Pool Swim", 26),
+    "other": ("Other", 4),
 }
+# Workouts added on fixed days, outside the random plan (and from their own random stream, so the
+# rest of the sample stays as it is): a pool swim and an activity of type "other" (no distance).
+EXTRA = {115: ["lap_swimming"], 117: ["other"]}
+# A pool swim: (metres, rest after it in seconds) per interval, in a 25 m pool.
+SWIM_SET = [(300, 30), (200, 20), (200, 20), (200, 20), (200, 30), (100, 20), (300, 0)]
+POOL_M = 25
 
 
 def _r1(x: float | None) -> float | None:
@@ -259,6 +269,36 @@ def make_activity(rng: random.Random, n: int, d: date, kind: str, vo2: float) ->
         "avg_cadence": None if cadence is None else round(cadence),
         "device": FAKE_DEVICE,
         "location": None,
+    }
+
+
+def make_extra_activity(n: int, d: date, kind: str) -> dict:
+    """The pool swim and the "other" workout of EXTRA: a lap swim with distance and pace per 100 m
+    but no GPS or altitude, its wrist heart rate with gaps; an "other" with time and heart rate only."""
+    rng = random.Random(SEED * 19 + n)
+    name, parent = KINDS[kind]
+    if kind == "lap_swimming":
+        start = datetime(d.year, d.month, d.day, 18, 32, 10)
+        distance = float(sum(m for m, _ in SWIM_SET))
+        moving = distance / 100 * 116.0  # about 1:56 per 100 m
+        elapsed = moving + sum(r for _, r in SWIM_SET)
+        duration, avg_hr, max_hr, aerobic, anaerobic, calories = elapsed, 131, 157, 2.7, 0.4, 342
+    else:
+        start = datetime(d.year, d.month, d.day, 11, 5, 40)
+        distance, moving = None, 2700.0
+        elapsed = duration = moving
+        avg_hr, max_hr, aerobic, anaerobic, calories = 117, 149, 1.9, 0.6, 296
+    load = aerobic * duration / 60 * rng.uniform(0.9, 1.1) / 2
+    return {
+        "id": 1000000 + n, "name": name, "type": kind, "parent_type": parent, "event_type": "uncategorized",
+        "start_local": start.strftime("%Y-%m-%d %H:%M:%S"),
+        "start_utc": (start - timedelta(hours=_utc_offset(d))).strftime("%Y-%m-%d %H:%M:%S"),
+        "duration_s": round(duration, 1), "moving_s": round(moving, 1), "elapsed_s": round(elapsed, 1),
+        "distance_m": distance, "ascent_m": None, "descent_m": None, "avg_hr": avg_hr, "max_hr": max_hr,
+        "avg_speed_mps": round(distance / moving, 3) if distance else None, "calories": calories,
+        "aerobic_te": aerobic, "anaerobic_te": anaerobic, "te_label": _te_label(aerobic, anaerobic),
+        "training_load": round(load, 1), "vo2max": None, "avg_power": None, "avg_cadence": None,
+        "device": FAKE_DEVICE, "location": None,
     }
 
 
@@ -899,7 +939,8 @@ SETS = [("bench_press", "dumbbell_bench_press", 10, 22.5, 40), ("bench_press", "
 FIT_SPORT = {"running": ("running", "generic"), "trail_running": ("running", "trail"),
              "road_biking": ("cycling", "road"), "indoor_cycling": ("cycling", "indoor_cycling"),
              "hiking": ("hiking", "generic"), "walking": ("walking", "generic"),
-             "strength_training": ("training", "strength_training")}
+             "strength_training": ("training", "strength_training"), "lap_swimming": ("swimming", "lap_swimming"),
+             "other": ("generic", "generic")}
 
 
 def _zone_of(hr: float, kind: str) -> int:
@@ -910,6 +951,8 @@ def _zone_of(hr: float, kind: str) -> int:
 def make_samples(a: dict) -> list[dict]:
     """The activity second by second as the FIT file records it, in the FIT's units (cadence in
     strides or revolutions per minute, speed in m/s), with a pause of 40 s halfway through runs."""
+    if a["type"] == "lap_swimming":
+        return _swim_samples(a)
     rng = random.Random(SEED * 7 + a["id"])
     kind = a["type"]
     start = datetime.fromisoformat(a["start_utc"])
@@ -946,7 +989,7 @@ def make_samples(a: dict) -> list[dict]:
         if speed is not None:
             row["distance"] = round(dist, 2)
             row["enhanced_speed"] = round(speed, 3)
-        if kind not in ("indoor_cycling", "strength_training"):
+        if kind not in ("indoor_cycling", "strength_training", "other"):
             row["enhanced_altitude"] = round(alt, 1)
         if avg_hr is not None:
             row["heart_rate"] = int(round(hr))
@@ -970,8 +1013,43 @@ def make_samples(a: dict) -> list[dict]:
             row["vertical_oscillation"] = round(vo_mm, 1)                            # mm
             row["vertical_ratio"] = round(vo_mm / step_mm * 100, 2)                  # %
             row["step_length"] = round(step_mm, 1)                                   # mm
-        row["temperature"] = 24 if kind in ("indoor_cycling", "strength_training") else 9 + (t // 1200)
+        row["temperature"] = 24 if kind in ("indoor_cycling", "strength_training", "other") else 9 + (t // 1200)
         out.append(row)
+    return out
+
+
+def _swim_samples(a: dict) -> list[dict]:
+    """A pool swim second by second: no position or altitude; speed while swimming each length and
+    0 at the wall between intervals; heart rate from the wrist, which loses the beat now and then
+    under water (gaps of 15 s to a minute and a half)."""
+    rng = random.Random(SEED * 7 + a["id"])
+    start = datetime.fromisoformat(a["start_utc"])
+    out, t, dist, hr = [], 0, 0.0, a["avg_hr"] - 30.0
+    lost_until = -1
+    for i, (metres, rest) in enumerate(SWIM_SET):
+        for _ in range(metres // POOL_M):
+            secs = max(24, int(round(29 + rng.gauss(0, 1.3) + (3 if i == 0 else 0))))
+            for _ in range(secs):
+                hr += (a["avg_hr"] + 6 + 0.25 * i - hr) * 0.05 + rng.gauss(0, 0.8)
+                dist += POOL_M / secs
+                if lost_until < t and rng.random() < 0.006:
+                    lost_until = t + rng.randrange(15, 90)
+                row = {"timestamp": (start + timedelta(seconds=t)).strftime("%Y-%m-%dT%H:%M:%S") + "+00:00",
+                       "distance": round(dist, 2), "enhanced_speed": round(POOL_M / secs, 3)}
+                if t > lost_until:
+                    row["heart_rate"] = int(round(hr))
+                row["temperature"] = 28
+                out.append(row)
+                t += 1
+        for _ in range(rest):
+            hr += (a["avg_hr"] - 22 - hr) * 0.06
+            row = {"timestamp": (start + timedelta(seconds=t)).strftime("%Y-%m-%dT%H:%M:%S") + "+00:00",
+                   "distance": round(dist, 2), "enhanced_speed": 0.0}
+            if t > lost_until:
+                row["heart_rate"] = int(round(hr))
+            row["temperature"] = 28
+            out.append(row)
+            t += 1
     return out
 
 
@@ -994,6 +1072,14 @@ def _laps(a: dict, samples: list[dict]) -> list[list[dict]]:
     if a["type"] == "strength_training":
         n = len(samples)
         return [samples[: n // 3], samples[n // 3: n // 3 + 120], samples[n // 3 + 120:]]
+    if a["type"] == "lap_swimming":  # each interval, and each rest at the wall, is a lap
+        laps: list[list[dict]] = []
+        for r in samples:
+            if laps and bool(laps[-1][-1]["enhanced_speed"]) == bool(r["enhanced_speed"]):
+                laps[-1].append(r)
+            else:
+                laps.append([r])
+        return laps
     step = {"road_biking": 10000.0}.get(a["type"], 1000.0) if samples[0].get("distance") is not None else None
     if step is None:
         return [samples]
@@ -1011,6 +1097,8 @@ def _laps(a: dict, samples: list[dict]) -> list[list[dict]]:
 def _lap_type(a: dict, i: int, n: int) -> str:
     if a["type"] == "strength_training":
         return "REST" if i == 1 else "ACTIVE"
+    if a["type"] == "lap_swimming":
+        return "REST" if i % 2 else "ACTIVE"
     if a["id"] == 1000032 and n > 2:
         return "WARMUP" if i == 0 else "COOLDOWN" if i == n - 1 else "INTERVAL"
     return "ACTIVE"
@@ -1251,7 +1339,7 @@ def _garmin_extras(a: dict, samples: list[dict], laps: list[list[dict]], start: 
     personal records for one workout, where Garmin has them."""
     rng = random.Random(SEED * 17 + a["id"])
     kind, files = a["type"], {}
-    if kind not in ("indoor_cycling", "strength_training") and a["id"] != NO_WEATHER:
+    if kind not in ("indoor_cycling", "strength_training", "lap_swimming", "other") and a["id"] != NO_WEATHER:
         temp_c = (_mean(samples, "temperature") or 10) + rng.uniform(-1.5, 1.5)
         wind = rng.uniform(2, 14)
         direction = rng.randrange(0, 360, 10)
@@ -1386,6 +1474,9 @@ def write_archive(root: Path) -> None:
             if kind in ("running", "trail_running"):
                 vo2 = min(53.0, vo2 + rng.uniform(-0.1, 0.25))
             acts.append(make_activity(rng, n, d, kind, vo2))
+        for kind in EXTRA.get(i, []) if not NEW_WATCH else []:
+            n += 1
+            acts.append(make_extra_activity(n, d, kind))
         day, processed = make_day(random.Random(SEED * 1000 + i), i, d, acts, vo2, prev_load, state)
         prev_load = sum((a["training_load"] or 0) for a in acts)
         state["week_steps"].append(day["headline"]["steps"] or 0)

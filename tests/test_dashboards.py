@@ -2,7 +2,8 @@
 
 The project's Today page is ui/dashboards/overview.yaml, with anchors where fitdata-garmin adds its
 sections (apps/fitdata_garmin/dashboards/overview-garmin.yaml); Sleep, Health and Workouts are
-fitdata-garmin's own dashboards (apps/fitdata_garmin/dashboards/). The dashboards read the project's shared views, days and
+fitdata-garmin's own dashboards (apps/fitdata_garmin/dashboards/), and so is Workout, one workout
+in detail, opened from a row of Workouts and left out of the menu. The dashboards read the project's shared views, days and
 activities, and fitdata-garmin's garmin_* tables listed in its [ui] tables.
 
 Most tests need only fitdata: they compose the dashboards as the apps contract says
@@ -37,7 +38,8 @@ REPO = Path(__file__).resolve().parents[1]
 FIXTURE = REPO / "ui" / "fixtures" / "fitdata-sample.db"
 NEW_WATCH = REPO / "ui" / "fixtures" / "new-watch" / "fitdata-new-watch.db"
 MAKE_FIXTURE = REPO / "ui" / "fixtures" / "make_fixture.py"
-SLUGS = ("overview", "sleep", "health", "workouts")
+SLUGS = ("overview", "sleep", "health", "workouts")   # the menu, in order
+DETAIL = "workout"                                    # one workout, opened from Workouts
 SHARED = ("days", "activities")
 GARMIN = ("garmin_sleep", "garmin_daily", "garmin_training", "garmin_body_battery_events", "garmin_samples",
           "garmin_sleep_stages", "garmin_activities", "garmin_activity_samples", "garmin_activity_hr_zones",
@@ -151,9 +153,17 @@ def test_the_dashboards_may_read_the_shared_views_and_the_apps_ui_tables():
 
 
 def test_where_each_dashboard_comes_from_and_the_menu():
+    import yaml
     found = sources(REPO)
-    assert {s: f for s, (f, _) in found.items()} == {s: ("project" if s == "overview" else "fitdata-garmin") for s in SLUGS}
-    assert order(REPO) == list(SLUGS)
+    assert {s: f for s, (f, _) in found.items()} == {s: ("project" if s == "overview" else "fitdata-garmin")
+                                                     for s in (*SLUGS, DETAIL)}
+    assert order(REPO) == [*SLUGS, DETAIL]
+    # The detail page is opened by links only: out of the menu, its way back to Workouts.
+    project = tomllib.loads((REPO / "project.toml").read_text())
+    assert project["ui"]["dashboards"] == list(SLUGS)
+    raw = yaml.safe_load(found[DETAIL][1].read_text())
+    assert raw["menu"] is False and raw["back"] == "workouts"
+    assert all(yaml.safe_load(found[s][1].read_text()).get("menu", True) is True for s in SLUGS)
 
 
 def test_the_overview_is_todays_page_once_composed():
@@ -243,7 +253,7 @@ def _all(r: dict) -> list[dict]:
 
 def test_every_dashboard_reads_only_what_it_may():
     stored = {n for (n,) in _rows(FIXTURE, "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
-    for slug in SLUGS:
+    for slug in (*SLUGS, DETAIL):
         dash, _, _ = compose(REPO, slug)
         for name, q in dash["queries"].items():
             words = set(re.findall(r"[a-z_]+", q["sql"].lower()))
@@ -491,9 +501,9 @@ def test_dashboards_show_a_second_apps_days_and_activities(tmp_path):
                 "VALUES ('fitdata-strava', 1, ?, 'road_biking', 3600, 30000, ? || ' 08:00:00')", (LATEST, LATEST))
     con.commit()
     con.close()
-    before = _run("workouts", days=30)["recent"]["rows"]
-    after = _run("workouts", two, days=30)["recent"]["rows"]
-    assert len(after) == len(before) + 1 and after[0][0] == LATEST
+    before = _all(_run("workouts", days=30)["recent"])
+    after = _all(_run("workouts", two, days=30)["recent"])
+    assert len(after) == len(before) + 1 and after[0]["day"] == LATEST
 
 
 def test_health_changes_say_which_way_is_good():
@@ -511,6 +521,211 @@ def test_health_changes_say_which_way_is_good():
     assert rhr and rhr[0]["better"] == "lower"
     stress = [c for row in compose(REPO, "health")[0]["layout"] for c in row if c.get("delta") == "stress_change"]
     assert stress and stress[0]["better"] == "lower"
+
+
+# ------------------------------------------------------------------ one workout (fitdata only)
+
+# Workouts of the sample with a shape of their own: a run second by second with running dynamics,
+# power, weather, shoes and records; a ride with power zones and a power curve; a strength session
+# with its sets; a pool swim (pace per 100 m, no altitude, heart rate with gaps); an "other" with
+# time and heart rate only; a run without heart rate; an indoor ride without distance.
+RUN, RIDE, STRENGTH, SWIM, OTHER, NO_HR_RUN, INDOOR = 1000034, 1000033, 1000030, 1000035, 1000036, 1000011, 1000022
+# The tiles of the page's two rows, by the column each shows.
+TILES_DONE = ("time_moved", "distance", "pace", "speed", "climb", "calories_moved")
+TILES_EFFORT = ("time_still", "hr", "power", "calories", "effect", "load")
+
+
+def _workout(activity, db: Path = FIXTURE) -> dict:
+    dash, _, _ = compose(REPO, DETAIL)
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        out = {}
+        for name, q in dash["queries"].items():
+            cur = con.execute(q["sql"], {"activity": activity})
+            out[name] = {"columns": [d[0] for d in cur.description], "rows": cur.fetchall()}
+        return out
+    finally:
+        con.close()
+
+
+def _shown(r: dict) -> set[str]:
+    """The parts of the page that have something to show (every component has hide_empty)."""
+    dash, _, _ = compose(REPO, DETAIL)
+    out = set()
+    for row in dash["layout"]:
+        for c in row:
+            q = c.get("query")
+            if not q or not r[q]["rows"]:
+                continue
+            cols = r[q]["columns"]
+            if c["type"] == "stat":
+                if r[q]["rows"][0][cols.index(c["value"])] is not None:
+                    out.add(c["id"])
+            elif c["type"] in ("line", "area", "bar"):
+                if any(row[cols.index(c["y"])] is not None for row in r[q]["rows"]):
+                    out.add(c["id"])
+            else:
+                out.add(c["id"])
+    return out
+
+
+def test_each_workout_row_opens_its_page():
+    """A row of Recent workouts links to the workout page with the row's id, which the list query
+    returns (and the page's id control accepts)."""
+    import yaml
+    workouts, _, _ = compose(REPO, "workouts")
+    (table,) = [c for row in workouts["layout"] for c in row if c.get("id") == "workouts"]
+    assert table["row_link"] == {"dashboard": DETAIL, "set": {"activity": "activity_id"}}
+    assert "activity_id" not in [c["column"] for c in table["columns"]]  # used for the link, not shown
+    recent = _all(_run("workouts")["recent"])
+    assert recent and all(isinstance(r["activity_id"], int) for r in recent)
+    page = yaml.safe_load(sources(REPO)[DETAIL][1].read_text())
+    assert DETAIL in sources(REPO) and set(table["row_link"]["set"]) == set(page["params"])
+    assert page["params"]["activity"] == {"type": "id", "kind": "integer", "label": "Workout", "choices": "workout_list"}
+
+
+def test_the_workout_page_binds_its_id_and_never_pastes_it():
+    """Every query reads the one workout through the bound :activity (no other value, nothing
+    put together from text), so a strange id finds nothing rather than changing a query."""
+    dash, _, _ = compose(REPO, DETAIL)
+    assert dash["layout"][0][0] == {"type": "controls"}
+    used = {c.get("query") for row in dash["layout"] for c in row} - {None}
+    assert used | {"workout_list"} == set(dash["queries"])  # the list the Workout control picks from
+    for name, q in dash["queries"].items():
+        assert set(re.findall(r"(?<![:\w]):([a-z_]\w*)", q["sql"])) == {"activity"}, name
+        assert not re.search(r"\{|%\(|\?", q["sql"]), name
+    for odd in ("1000034 OR 1=1", "1000034; DROP TABLE activities", "", -1, 2**53):
+        r = _workout(odd)
+        assert all(r[n]["rows"] == [] for n in r if n != "workout_list"), odd
+    for row in dash["layout"][1:]:
+        for c in row:
+            assert c.get("hide_empty") is True, c.get("id")  # no empty card for a missing part
+
+
+@pytest.mark.parametrize("db", [FIXTURE, NEW_WATCH], ids=["sample", "new-watch"])
+def test_the_workout_page_without_a_workout_shows_nothing_but_its_list(db):
+    """None chosen (or one the archive does not have): every part waits; the list to pick from
+    has the recent workouts (none yet on a new watch)."""
+    for activity in (None, 42):
+        r = _workout(activity, db)
+        assert all(r[n]["rows"] == [] for n in r if n != "workout_list"), activity
+    listed = _workout(None, db)["workout_list"]["rows"]
+    assert len(listed) == (0 if db == NEW_WATCH else min(60, _rows(db, "SELECT count(*) FROM activities")[0][0]))
+
+
+def test_the_workout_list_reads_date_sport_and_time():
+    rows = dict(_workout(RUN)["workout_list"]["rows"])
+    assert rows[RUN] == "28 Apr 2026 · Running · 39 min"
+    assert rows[SWIM] == "30 Apr 2026 · Lap swimming · 31 min" and rows[OTHER] == "2 May 2026 · Other · 45 min"
+    assert rows[RIDE].endswith("· Road biking · 1 h 29 min")
+    old = _rows(FIXTURE, "SELECT id FROM activities ORDER BY start_local LIMIT 1")[0][0]
+    assert old not in rows or len(rows) <= 60
+    assert old in dict(_workout(old)["workout_list"]["rows"])  # the one shown is always in the list
+
+
+def test_a_run_shows_pace_per_km_and_its_running_detail():
+    r = _workout(RUN)
+    head = _one(r["head"])
+    assert head["pace"] == "5:25 /km" and head["speed"] is None and head["distance"] == pytest.approx(6903.4)
+    assert head["climb"] == "77 m" and head["hr_word"] == "Average · max 176" and head["effect_word"] == "Threshold"
+    assert _shown(r) >= {"shown-workout", "conditions", "time-moved", "distance", "pace", "climb", "heart-rate",
+                         "calories", "effect", "load", "heart-line", "heart-zones", "pace-line", "elevation-line",
+                         "cadence-foot", "power-line", "laps-foot", "dyn-contact", "dyn-stride", "notes"}
+    assert not _shown(r) & {"speed", "swim-pace-line", "speed-line", "cadence-ride", "power-zones", "power-curve",
+                            "laps-swim", "laps-ride", "sets", "time-still", "calories-moved"}
+    line = _one(r["conditions"])["line"]
+    assert "°C" in line and "Blue trainers (shoes)" in line and "1 km in 4:42, 5 km in 24:56" in line
+    zones = r["zones"]["rows"]
+    assert len(zones) == 5 and zones[3][0] == "Z4 · 87%\n156–174"
+    assert sum(s for _, s in zones) == _rows(FIXTURE, "SELECT sum(seconds) FROM garmin_activity_hr_zones "
+                                                      "WHERE activity_id = ?", RUN)[0][0]
+    laps = _all(r["laps_foot"])
+    assert len(laps) == 8 and laps[0]["lap"] == "1" and laps[0]["pace"] == "5:59" and laps[0]["time"] == "6:00"
+
+
+def test_a_ride_shows_speed_power_zones_and_curve():
+    r = _workout(RIDE)
+    head = _one(r["head"])
+    assert head["speed"] == 28.1 and head["speed_word"] == "km/h" and head["pace"] is None
+    assert head["power"] == 208 and head["power_word"] == "Watts · 220 normalized"
+    assert _shown(r) >= {"speed", "speed-line", "elevation-line", "cadence-ride", "power-line", "power-zones",
+                         "power-curve", "laps-ride", "power-avg"}
+    assert not _shown(r) & {"pace", "pace-line", "cadence-foot", "laps-foot", "dyn-contact"}
+    zones = [z for z, _ in r["power_zones"]["rows"]]
+    assert zones[0] == "Z1 · 0%\n0–127" and zones[-1].endswith("\n347+")
+    curve = [d for d, _ in r["power_curve"]["rows"]]
+    assert curve[:4] == ["5 s", "10 s", "15 s", "30 s"] and "1 min" in curve and "1 h" in curve and "90 min" in curve
+    assert _workout(INDOOR)["power_zones"]["rows"][-1][0].endswith("\n347+")  # the FIT's open top zone
+
+
+def test_a_strength_session_shows_its_sets_not_laps():
+    r = _workout(STRENGTH)
+    sets = _all(r["sets"])
+    assert [s["exercise"] for s in sets][:2] == ["Dumbbell bench press"] * 2 and len(sets) == 6
+    assert sets[0]["reps"] == 10 and sets[0]["weight"] == 22.5 and sets[0]["time"] == "0:40"
+    assert sets[-1]["reps"] is None  # a plank has no reps
+    assert not _shown(r) & {"laps-foot", "laps-ride", "laps-swim", "pace-line", "speed-line", "elevation-line"}
+    assert "time-still" in _shown(r) and "time-moved" not in _shown(r)
+
+
+def test_a_pool_swim_reads_per_100_m_with_gaps_in_heart_rate():
+    r = _workout(SWIM)
+    head = _one(r["head"])
+    assert head["distance"] == "1500 m" and head["pace"] == "1:56" and head["pace_word"] == "per 100 m"
+    assert head["climb"] is None and head["speed"] is None
+    heart = [h for _, h, _ in r["heart"]["rows"]]
+    assert None in heart and 0 not in heart  # the wrist lost the beat: gaps, never zero
+    pace = [p for _, p in r["swim_pace"]["rows"]]
+    assert None in pace and all(p is None or 90 <= p <= 180 for p in pace)  # rests are gaps, no spikes
+    assert r["elevation"]["rows"] == [] and r["conditions"]["rows"] == []  # indoors: no altitude, no weather
+    laps = _all(r["laps_swim"])
+    assert [l["distance"] for l in laps] == [300, 200, 200, 200, 200, 100, 300]
+    assert laps[0]["rest"] == "30 s" and laps[-1]["rest"] is None and laps[0]["pace"] == "2:09"
+    assert _shown(r) == {"shown-workout", "time-moved", "distance", "pace", "heart-rate", "calories", "effect",
+                         "load", "heart-line", "heart-zones", "swim-pace-line", "laps-swim", "notes"}
+
+
+def test_an_other_workout_has_time_and_heart_rate_only():
+    r = _workout(OTHER)
+    assert _shown(r) == {"shown-workout", "time-still", "heart-rate", "calories", "effect", "load",
+                         "heart-line", "heart-zones", "notes"}
+    assert _one(r["shown"])["line"] == "Other · Sat 2 May 2026, 11:05–11:50"
+
+
+def test_a_run_without_heart_rate_leaves_out_what_needs_it():
+    r = _workout(NO_HR_RUN)
+    assert r["heart"]["rows"] == [] and r["zones"]["rows"] == []
+    shown = _shown(r)
+    assert not shown & {"heart-rate", "heart-line", "heart-zones", "effect", "load"}
+    assert {"calories-moved", "pace-line", "laps-foot"} <= shown and "calories" not in shown
+
+
+def test_no_row_of_tiles_is_a_lone_tile():
+    """Time and Calories move between the two rows of tiles so neither row ever shows one tile alone."""
+    for (activity,) in _rows(FIXTURE, "SELECT id FROM activities"):
+        head = _one(_workout(activity)["head"])
+        for tiles in (TILES_DONE, TILES_EFFORT):
+            assert sum(head[t] is not None for t in tiles) != 1, (activity, tiles)
+        assert (head["time_moved"] is None) != (head["time_still"] is None)
+        assert head["calories"] is None or head["calories_moved"] is None
+
+
+def test_long_workouts_are_thinned_in_sql(tmp_path):
+    """Up to 12,000 samples a chart keeps them all; a longer workout keeps every 2nd, 3rd...,
+    so a query never reaches easy-ui's 20,000 rows."""
+    long = tmp_path / "long.sqlite"
+    shutil.copyfile(FIXTURE, long)
+    con = sqlite3.connect(long)
+    con.execute("DELETE FROM garmin_activity_samples WHERE activity_id = ?", (RIDE,))
+    con.executemany("INSERT INTO garmin_activity_samples (activity_id, t, at, heart_rate, speed_mps, cadence, power_w, "
+                    "altitude_m) VALUES (?, ?, datetime('2026-04-26 08:00:00', '+' || ? || ' seconds'), 130, 8, 85, "
+                    "200, 100 + (? % 600) / 10.0)", [(RIDE, t, t, t) for t in range(30000)])
+    con.commit()
+    con.close()
+    r = _workout(RIDE, long)
+    for name in ("heart", "speed", "elevation", "cadence_ride", "power"):
+        assert 10000 <= len(r[name]["rows"]) <= 12000, name
+    assert len(_workout(RUN, long)["heart"]["rows"]) == 2405  # a 39-minute run keeps every second
 
 
 # ------------------------------------------------------------------ with my-easy-ui
@@ -549,9 +764,10 @@ def easyui(tmp_path, monkeypatch):
 def test_easy_ui_composes_as_the_tests_do(easyui):
     code, out, _ = easyui.run("compose", "--json")
     result = json.loads(out)
-    assert code == 0 and result["order"] == list(SLUGS) and result["warnings"] == []
+    assert code == 0 and result["order"] == [*SLUGS, DETAIL] and result["warnings"] == []
     by = {d["slug"]: d for d in result["dashboards"]}
-    assert {s: by[s]["from"] for s in SLUGS} == {s: ("project" if s == "overview" else "fitdata-garmin") for s in SLUGS}
+    assert {s: by[s]["from"] for s in (*SLUGS, DETAIL)} == {
+        s: ("project" if s == "overview" else "fitdata-garmin") for s in (*SLUGS, DETAIL)}
     assert [(s["id"], s["placed"]) for s in by["overview"]["sections"]] == [
         ("garmin-readings", "after:readings"), ("garmin-charts", "after:charts")]
 
@@ -562,16 +778,19 @@ def test_easy_ui_builds_and_validates_the_sample(easyui):
     code, out, err = easyui.run("validate", "--json")
     report = json.loads(out)
     assert code == 0 and report["ok"] and report["errors"] == 0 and report["warnings"] == 0, err
+    assert {d["slug"] for d in report["dashboards"] if d["ok"]} == {*SLUGS, DETAIL}
 
 
 def test_easy_ui_validates_the_new_watch_sample(easyui, tmp_path):
-    """The pages also check out against an account that has just started (queries, columns, look)."""
+    """The pages also check out against an account that has just started (queries, columns, look),
+    the workout page too, though it has no workout to show yet."""
     shutil.copyfile(NEW_WATCH, tmp_path / "mes" / "fitdata" / "fitdata.sqlite")
     code, _, err = easyui.run("data", "build")
     assert code == 0, err
     code, out, err = easyui.run("validate", "--json")
     report = json.loads(out)
     assert code == 0 and report["ok"] and report["errors"] == 0 and report["warnings"] == 0, err
+    assert {d["slug"] for d in report["dashboards"] if d["ok"]} == {*SLUGS, DETAIL}
 
 
 def test_easy_ui_composes_into_files(easyui, tmp_path):
@@ -579,7 +798,7 @@ def test_easy_ui_composes_into_files(easyui, tmp_path):
     assert code == 0, err
     import yaml
     files = sorted(p.stem for p in (tmp_path / "composed").glob("*.yaml"))
-    assert files == sorted(SLUGS)
+    assert files == sorted((*SLUGS, DETAIL))
     composed = yaml.safe_load((tmp_path / "composed" / "overview.yaml").read_text())
     assert list(composed["queries"]) == list(compose(REPO, "overview")[0]["queries"])
     assert "anchor" not in json.dumps(composed["layout"])

@@ -140,3 +140,47 @@
    so the lines in front of it read first. */
 .eui-component.wide-band { --eui-chart-band-opacity: 0.1; }
 .eui-app[data-theme="dark"] .eui-component.wide-band { --eui-chart-band-opacity: 0.13; }
+
+/* A figure written with its unit ("5:25 /km", "1500 m", "77 m"): as large as a number, not as the
+   smaller text of a word. */
+.eui-component.figure .stat-value.is-text {
+  font-size: min(var(--eui-size-figure), 18cqi + 0.25rem);
+  font-weight: 350;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+
+.eui-component.figure .stat-value.is-text .unit {
+  font-size: 0.4em;
+}
+
+/* The laps and sets of a workout: tighter columns on a phone, so the whole table fits its card. */
+@media (max-width: 480px) {
+  .eui-component.compact table {
+    font-size: 0.8125rem;
+  }
+
+  .eui-component.compact th,
+  .eui-component.compact td {
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+
+  .eui-component.compact th:first-child,
+  .eui-component.compact td:first-child {
+    padding-left: 0;
+  }
+
+  .eui-component.compact th:last-child,
+  .eui-component.compact td:last-child {
+    padding-right: 0;
+  }
+}
+
+/* Time in zones: the labels under the bars (zone, share, bounds) a little smaller on a phone, so
+   every zone keeps its label. */
+@media (max-width: 480px) {
+  .eui-component.zones {
+    --eui-chart-font-size: 9.5;
+  }
+}
