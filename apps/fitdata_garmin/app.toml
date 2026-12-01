@@ -17,10 +17,15 @@ writes = ["days", "activities"]    # its rows of the project's shared tables
 # Its own tables (extract.py, extract_activity.py): every stored file; Garmin's daily detail (sleep,
 # the day, training) and Body Battery events, one row per day or event; the series through the day
 # and the night (samples, sleep stages), for the most recent intraday_days days only; each
-# activity's detail (its headline, its samples, its time in heart-rate zones, its laps).
+# activity's detail (its headline, its samples, its time in heart-rate zones, its laps, its route,
+# its time in power zones and power curve, its typed splits and their totals, its strength sets,
+# its weather, its gear and the personal records it set).
 tables = ["garmin_files", "garmin_sleep", "garmin_daily", "garmin_training", "garmin_body_battery_events",
           "garmin_samples", "garmin_sleep_stages", "garmin_activities", "garmin_activity_samples",
-          "garmin_activity_hr_zones", "garmin_activity_laps"]
+          "garmin_activity_hr_zones", "garmin_activity_laps", "garmin_activity_track",
+          "garmin_activity_power_zones", "garmin_activity_power_curve", "garmin_activity_splits",
+          "garmin_activity_split_summaries", "garmin_activity_sets", "garmin_activity_weather",
+          "garmin_activity_gear", "garmin_activity_personal_records"]
 rebuild = "index"                  # rebuilds all of the above from the files under garmin/
 
 # The jobs match systemd/*.timer (the standalone way to run them; tests/test_project.py checks they
@@ -57,11 +62,15 @@ timeout = "3h"                           # about 35 throttled calls per day of h
 
 [ui]
 # Whole dashboards, in dashboards/<slug>.yaml. They read the shared views days and activities (so
-# another app's days and activities show up in them too) and this app's detail tables below.
+# another app's days and activities show up in them too) and this app's detail tables below (every
+# one but garmin_files; the track, for route maps, included).
 dashboards = ["sleep", "health", "workouts"]
 tables = ["garmin_sleep", "garmin_daily", "garmin_training", "garmin_body_battery_events", "garmin_samples",
           "garmin_sleep_stages", "garmin_activities", "garmin_activity_samples", "garmin_activity_hr_zones",
-          "garmin_activity_laps"]
+          "garmin_activity_laps", "garmin_activity_track", "garmin_activity_power_zones",
+          "garmin_activity_power_curve", "garmin_activity_splits", "garmin_activity_split_summaries",
+          "garmin_activity_sets", "garmin_activity_weather", "garmin_activity_gear",
+          "garmin_activity_personal_records"]
 
 # The Garmin headline readings and the charts of the night and the day on the project's Today page
 # (ui/dashboards/overview.yaml).

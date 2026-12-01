@@ -10,7 +10,7 @@ index is rebuilt from them at any time.
             raw/*.fit                    the original file the watch uploaded
             processed/<source>.json      Garmin's analysis (summary, splits, zones, weather, ...)
             derived/records.csv          one row per recorded sample, decoded from the FIT
-            derived/laps.csv, session.json
+            derived/laps.csv, session.json, time_in_zone.json, sets.json, splits.json, split_summaries.json
     <data_dir>/garmin/account/<source>.json   profile, devices, zones, gear, records (latest)
     <data_dir>/fitdata.sqlite                 index: days, activities, files
     <data_dir>/.state/                        login token, sync state, locks (owner-only)

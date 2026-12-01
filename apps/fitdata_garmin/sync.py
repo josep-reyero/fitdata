@@ -453,9 +453,61 @@ def backfill(s: Session, max_days: int, until: str | None = None) -> None:
             log.info("backfill: no data for 120 days before %s; treating that as the start of history", state["backfill_floor"])
             break
         d -= timedelta(days=1)
+    rederived = rederive()
     state["backfill_last_run"] = _now()
     write_json(paths.STATE / "sync-state.json", state)
-    log.info("backfill: %d days fetched this run (%d Garmin calls)", done, s.calls)
+    log.info("backfill: %d days fetched this run (%d Garmin calls)%s", done, s.calls,
+             f"; {rederived} activities derived again from their FIT file" if rederived else "")
+
+
+# The most activities rederive() derives again in one run (each takes a second or two).
+REDERIVE_PER_RUN = 300
+
+
+def rederive(limit: int = REDERIVE_PER_RUN) -> int:
+    """Derive again, from the FIT file already in the archive, the activities whose derived/ files
+    were made by an older fit.derive_activity (activity.json "derived" without the current
+    "version"), newest first, at most `limit` of them. Nothing is fetched from Garmin: the original
+    FIT is in raw/. An activity whose FIT cannot be decoded keeps its files and is not tried again
+    until DERIVE_VERSION changes. Returns how many were derived again."""
+    a = storage.archive(write=True)
+    entries = a.walk(paths.DAYS_KEY)
+    fits: dict[str, list[storage.Entry]] = {}
+    manifests = []
+    for e in entries:
+        parts = e.key.split("/")  # garmin, days, YYYY, date, activities, folder, ...
+        if len(parts) == 8 and parts[4] == "activities" and parts[6] == "raw" and parts[7].lower().endswith(".fit"):
+            fits.setdefault("/".join(parts[:6]), []).append(e)
+        elif len(parts) == 7 and parts[4] == "activities" and parts[6] == "activity.json":
+            manifests.append("/".join(parts[:6]))
+    done = 0
+    for akey in sorted(manifests, reverse=True):
+        if done >= limit:
+            log.info("rederive: %d activities derived again; the next backfill carries on", done)
+            break
+        found = sorted(fits.get(akey, []), key=lambda e: e.key)
+        if not found:
+            continue
+        manifest = a.read_json(f"{akey}/activity.json", {})
+        derived = manifest.get("derived") if isinstance(manifest, dict) else None
+        if not isinstance(manifest, dict) or (isinstance(derived, dict) and derived.get("version") == fit.DERIVE_VERSION):
+            continue
+        entry = found[0]
+        if entry.size > fit.MAX_FIT_BYTES:
+            log.warning("rederive: %s is larger than %d MB, so it was not decoded", entry.key, fit.MAX_FIT_BYTES // 2**20)
+            new = {"error": "the FIT file is too large to decode", "version": fit.DERIVE_VERSION}
+        else:
+            try:
+                new = fit.derive_activity(a.read(entry.key) or b"", a, f"{akey}/derived", entry.key.rsplit("/", 1)[-1])
+            except Exception as e:  # noqa: BLE001  (one bad file never stops the others)
+                log.warning("rederive: could not decode %s (%s); its derived files stay as they were",
+                            entry.key, type(e).__name__)
+                new = {**(derived if isinstance(derived, dict) else {}), "error": f"{type(e).__name__}: {str(e)[:300]}",
+                       "version": fit.DERIVE_VERSION}
+        manifest["derived"] = new
+        a.write_json(f"{akey}/activity.json", manifest)
+        done += 1
+    return done
 
 
 # ------------------------------------------------------------------ reading

@@ -64,19 +64,29 @@ def write_csv(rows: list[dict[str, Any]], out: Path) -> int:
     return len(rows)
 
 
+# What derive_activity writes; bump when it writes more, so `backfill` derives the activities
+# already archived again from their stored FIT file (sync.rederive), with no call to Garmin.
+DERIVE_VERSION = 2
+# The messages kept as JSON beside records.csv and laps.csv: the session's totals, the time in
+# heart-rate and power zones, strength sets, and typed splits with their totals.
+DERIVED_JSON = {"session_mesgs": "session.json", "time_in_zone_mesgs": "time_in_zone.json", "set_mesgs": "sets.json",
+                "split_mesgs": "splits.json", "split_summary_mesgs": "split_summaries.json"}
+
+
 def derive_activity(fit_data: bytes, archive, derived_key: str, name: str = "FIT file") -> dict[str, Any]:
-    """records.csv (one row per sample), laps.csv, and session.json (the FIT's own totals,
-    including what the watch computed: training effect, load, etc.), written into the archive
-    under derived_key."""
+    """records.csv (one row per sample), laps.csv, and the FIT's own totals and summaries as JSON
+    (DERIVED_JSON: session, time in zones, sets, splits), written into the archive under
+    derived_key."""
     m = decode_bytes(fit_data, name)
     records = m.get("record_mesgs", [])
     for rows, file in ((records, "records.csv"), (m.get("lap_mesgs", []), "laps.csv")):
         if rows:
             archive.write(f"{derived_key}/{file}", csv_text(rows).encode())
-    sessions = m.get("session_mesgs", [])
-    if sessions:
-        archive.write(f"{derived_key}/session.json", json.dumps(sessions, indent=1, default=str).encode())
-    return {"records": len(records), "laps": len(m.get("lap_mesgs", [])), "message_types": sorted(m)}
+    for kind, file in DERIVED_JSON.items():
+        if m.get(kind):
+            archive.write(f"{derived_key}/{file}", json.dumps(m[kind], indent=1, default=str).encode())
+    return {"records": len(records), "laps": len(m.get("lap_mesgs", [])), "message_types": sorted(m),
+            "version": DERIVE_VERSION}
 
 
 # The largest FIT file fitdata decodes: the same cap as for one file unpacked from a Garmin

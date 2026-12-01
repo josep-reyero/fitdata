@@ -12,7 +12,10 @@ sample has exactly what a real `fitdata.sqlite` has: the shared tables' rows (da
 activities__rows, all with source = 'fitdata-garmin'), their views (days, activities), and
 fitdata-garmin's own tables (garmin_files, garmin_sleep, garmin_daily, garmin_training,
 garmin_body_battery_events, garmin_samples, garmin_sleep_stages, and each workout's
-garmin_activities, garmin_activity_samples, garmin_activity_hr_zones, garmin_activity_laps).
+garmin_activities, garmin_activity_samples, garmin_activity_track, garmin_activity_hr_zones,
+garmin_activity_power_zones, garmin_activity_power_curve, garmin_activity_laps,
+garmin_activity_splits, garmin_activity_split_summaries, garmin_activity_sets,
+garmin_activity_weather, garmin_activity_gear, garmin_activity_personal_records).
 
 It covers 120 days (2026-01-05 to 2026-05-04) and about 30 activities, with the gaps a real
 archive has: a few days without the watch, one day missing from the archive, nights without
@@ -22,14 +25,18 @@ or not JSON at all, and a last day that is still in progress (its series stop at
 series through the day are kept for the last 7 days only, so the file stays small.
 
 Every workout has the files sync keeps for it: Garmin's summary, time in zones and laps
-(processed/summary.json, hr_zones.json, splits.json) and the FIT-derived records.csv, laps.csv and
-session.json, all made from one second-by-second series (activity_files). The index keeps them
-every second for the last 14 days (a 39-minute run with GPS in its files, a ride with power and
-cadence) and every 10 seconds before (a strength session without distance, a run without heart
-rate). Some are odd on purpose: a hike with Garmin's chart series (details.json) and no FIT file,
-a strength session without Garmin's zones (worked out from the account's zones), an indoor ride
-without Garmin's laps (laps from the FIT), a summary that is not JSON and a records.csv that is
-not a CSV. The GPS positions lie in the open sea at 0 N 0 E and never reach the index.
+(processed/summary.json, hr_zones.json, splits.json), its power zones, typed splits and their
+totals, exercise sets, weather, gear and personal records where Garmin has them, and the
+FIT-derived records.csv, laps.csv, session.json and (for some) time_in_zone.json, splits.json and
+sets.json, all made from one second-by-second series (activity_files). The index keeps samples
+and routes every second for the last 14 days (a 39-minute run with running dynamics, running
+power, its route, weather and shoes; a ride with power zones and a power curve) and every 10
+seconds before (strength sessions with their sets, a run without heart rate). Some are odd on
+purpose: a hike with Garmin's chart series (details.json) and no FIT file, a strength session
+without Garmin's zones (worked out from the account's zones) and with its sets only in the FIT,
+a run whose zones and one whose typed splits come only from the FIT, an indoor ride without
+Garmin's laps or power zones (both from the FIT), a run without weather, a summary that is not
+JSON and a records.csv that is not a CSV. The GPS positions lie in the open sea near 0 N 0 E.
 
 The "new watch" variant is an account that has just started: the watch was put on at 10:40 on
 the first of 5 days (2026-04-30 to 2026-05-04), so there are 4 nights of sleep, no activities,
@@ -853,10 +860,41 @@ NO_GARMIN_ZONES = 1000030
 FIT_LAPS_ONLY = 1000022
 BROKEN_SUMMARY = 1000004
 BROKEN_RECORDS = 1000005
-# A made-up place for the GPS positions of the files (the open sea at 0 N 0 E, nowhere real). The
-# index never keeps positions; they are here so that the files look like a watch's.
+# A made-up place for the GPS positions (the open sea near 0 N 0 E, nowhere real).
 ORIGIN = (0.01, 0.01)
 SEMICIRCLES = 2**31 / 180
+# Degrees as the FIT file stores positions (semicircles).
+def _semi(deg: float) -> int:
+    return int(round(deg * SEMICIRCLES))
+
+
+RUNNER_KG = 70                 # the made-up runner's weight, for running power
+# Made-up gear: (name, make, model, type, uuid). Never a real person's gear.
+SHOES = ("Blue trainers", "Madeup", "Road 3", "Shoes", "00000000-0000-4000-8000-000000000001")
+TRAIL_SHOES = ("Grippy trail shoes", "Madeup", "Trail 2", "Shoes", "00000000-0000-4000-8000-000000000002")
+BIKE = ("Grey road bike", "Madeup", "Road frame", "Bike", "00000000-0000-4000-8000-000000000003")
+GEAR = {"running": [SHOES], "trail_running": [TRAIL_SHOES], "road_biking": [BIKE], "indoor_cycling": [BIKE]}
+# Power zone floors (watts) of the made-up account: 7 zones on a bike, 5 on foot.
+POWER_FLOORS = {"cycling": [0, 128, 174, 208, 243, 278, 347], "running": [0, 190, 225, 255, 285]}
+CONDITIONS = ["Partly Cloudy", "Clear", "Mostly Cloudy", "Light Rain", "Fog"]
+# The workouts whose FIT time-in-zone messages were derived (the recent ones and one indoor ride);
+# without Garmin's time in heart-rate zones (zones from the FIT); without Garmin's power zones
+# (power zones from the FIT); without weather; with typed splits only from the FIT; with split
+# totals only in summary.json; with sets only from the FIT; and the personal records some set
+# (Garmin's type id, value, seconds from the start; type 8 is one the index has no name for).
+FIT_ZONES = {1000022, 1000031, 1000032, 1000033, 1000034}
+FIT_HR_ZONES_ONLY = 1000031
+FIT_POWER_ZONES_ONLY = 1000022
+NO_WEATHER = 1000027
+FIT_SPLITS_ONLY = 1000034
+SUMMARY_SPLIT_TOTALS = 1000028
+FIT_SETS_ONLY = 1000030
+PERSONAL_RECORDS = {1000034: [(1, 282.4, 120), (3, 1496.0, 60)], 1000033: [(8, 52340.0, 0)]}
+# A strength session's sets: (FIT category, FIT exercise name, reps, kg, seconds); a rest of 90 s
+# follows each set but the last.
+SETS = [("bench_press", "dumbbell_bench_press", 10, 22.5, 40), ("bench_press", "dumbbell_bench_press", 10, 22.5, 42),
+        ("squat", "goblet_squat", 12, 20.0, 48), ("squat", "goblet_squat", 12, 20.0, 50),
+        ("row", "dumbbell_row", 10, 20.0, 38), ("plank", "plank", None, None, 60)]
 # Garmin's and the FIT's names of each kind: (FIT sport, FIT sub-sport)
 FIT_SPORT = {"running": ("running", "generic"), "trail_running": ("running", "trail"),
              "road_biking": ("cycling", "road"), "indoor_cycling": ("cycling", "indoor_cycling"),
@@ -885,6 +923,9 @@ def make_samples(a: dict) -> list[dict]:
     heading = rng.uniform(0, 6.28)
     lat, lon = ORIGIN
     climb = (a["ascent_m"] or 0) / max(total, 1)
+    # Running dynamics and running power (a run's chest strap and the watch), from their own random
+    # stream so the other measures stay as they are.
+    drng = random.Random(SEED * 13 + a["id"])
     for t in range(total):
         if t in pause:
             continue
@@ -919,6 +960,16 @@ def make_samples(a: dict) -> list[dict]:
             row["cadence"], row["fractional_cadence"] = int(cad), 0.0
         if a["avg_power"] is not None:
             row["power"] = max(0, int(round(a["avg_power"] * (0.8 + 0.4 * ((t // 120) % 2)) + rng.gauss(0, 15))))
+        if kind == "running" and speed and row.get("cadence"):
+            steps = (row["cadence"] + row.get("fractional_cadence", 0.0)) * 2  # per minute
+            step_mm = speed / (steps / 60) * 1000
+            vo_mm = 82 + drng.gauss(0, 2.5)
+            row["power"] = int(round(RUNNER_KG * 1.04 * speed + drng.gauss(0, 8)))
+            row["stance_time"] = round(300 - 15 * speed + drng.gauss(0, 4), 1)         # ms
+            row["stance_time_balance"] = round(49.6 + drng.gauss(0, 0.4), 2)          # % left foot
+            row["vertical_oscillation"] = round(vo_mm, 1)                            # mm
+            row["vertical_ratio"] = round(vo_mm / step_mm * 100, 2)                  # %
+            row["step_length"] = round(step_mm, 1)                                   # mm
         row["temperature"] = 24 if kind in ("indoor_cycling", "strength_training") else 9 + (t // 1200)
         out.append(row)
     return out
@@ -1014,6 +1065,13 @@ def activity_files(a: dict) -> dict[str, object]:
         "moderateIntensityMinutes": int(a["moving_s"] // 120), "vigorousIntensityMinutes": int(a["moving_s"] // 300),
         "differenceBodyBattery": -rng.randint(5, 20), "waterEstimated": round(a["duration_s"] / 60 * 9),
     }
+    fixes = [r for r in samples if "position_lat" in r]
+    if fixes:  # Garmin gives the start and end point in degrees
+        summary_dto.update(startLatitude=fixes[0]["position_lat"] / SEMICIRCLES,
+                           startLongitude=fixes[0]["position_long"] / SEMICIRCLES,
+                           endLatitude=fixes[-1]["position_lat"] / SEMICIRCLES,
+                           endLongitude=fixes[-1]["position_long"] / SEMICIRCLES)
+    summary_dto.update(_garmin_dynamics(samples))
     if foot:
         summary_dto["steps"] = int(sum((r.get("cadence") or 0) * 2 for r in samples) / 60)
         summary_dto["averageRunCadence"] = a["avg_cadence"]
@@ -1056,7 +1114,7 @@ def activity_files(a: dict) -> dict[str, object]:
             "averagePower": avg(rows, "power"), "maxPower": top(rows, "power"),
             "averageRunCadence" if foot else "averageBikeCadence": spm(avg(rows, "cadence")),
             "elevationGain": gain, "elevationLoss": loss, "calories": round(len(rows) / 60 * 10),
-            "intensityType": lap_type, "latitude": ORIGIN[0], "longitude": ORIGIN[1]})
+            "intensityType": lap_type, "latitude": ORIGIN[0], "longitude": ORIGIN[1], **_garmin_dynamics(rows)})
         fit_laps.append({
             "timestamp": rows[-1]["timestamp"], "start_time": rows[0]["timestamp"],
             "total_elapsed_time": (t1 - t0).total_seconds(), "total_timer_time": float(len(rows)),
@@ -1064,13 +1122,19 @@ def activity_files(a: dict) -> dict[str, object]:
             "max_heart_rate": top(rows, "heart_rate"), "avg_power": int(avg(rows, "power") or 0) or None,
             "avg_cadence": int(avg(rows, "cadence") or 0) or None, "total_ascent": int(gain) if gain is not None else None,
             "total_descent": int(loss) if loss is not None else None, "intensity": lap_type.lower(),
-            "lap_trigger": "distance" if d0 is not None else "manual"})
+            "lap_trigger": "distance" if d0 is not None else "manual", **_fit_dynamics(rows)})
     files["processed/splits.json"] = {"activityId": a["id"], "lapDTOs": lap_dtos}
     session = {"sport": sport, "sub_sport": sub, "total_elapsed_time": a["elapsed_s"], "total_timer_time": a["duration_s"],
                "total_distance": a["distance_m"], "avg_heart_rate": a["avg_hr"], "max_heart_rate": a["max_hr"],
                "max_speed": max(speeds) if speeds else None, "avg_power": a["avg_power"],
                "max_power": top(samples, "power"), "avg_temperature": summary_dto["averageTemperature"],
-               "total_training_effect": a["aerobic_te"], "start_position_lat": ORIGIN[0], "start_position_long": ORIGIN[1]}
+               "total_training_effect": a["aerobic_te"], **_fit_dynamics(samples)}
+    if fixes:
+        lats, lons = [r["position_lat"] for r in fixes], [r["position_long"] for r in fixes]
+        session.update(start_position_lat=lats[0], start_position_long=lons[0], end_position_lat=lats[-1],
+                       end_position_long=lons[-1], nec_lat=max(lats), nec_long=max(lons), swc_lat=min(lats),
+                       swc_long=min(lons))
+    files.update(_garmin_extras(a, samples, laps, start))
 
     if a["id"] == DETAILS_ONLY:  # no FIT file: Garmin's chart series only, every 5 seconds
         keys = ["directTimestamp", "sumElapsedDuration", "directHeartRate", "directSpeed", "directElevation",
@@ -1081,7 +1145,8 @@ def activity_files(a: dict) -> dict[str, object]:
             rows.append({"metrics": [_ms(t), (t - start).total_seconds(), r.get("heart_rate"), r.get("enhanced_speed"),
                                      r.get("enhanced_altitude"), r.get("distance"),
                                      spm((r.get("cadence") or 0) + r.get("fractional_cadence", 0.0)),
-                                     ORIGIN[0], ORIGIN[1]]})
+                                     r["position_lat"] / SEMICIRCLES if "position_lat" in r else None,
+                                     r["position_long"] / SEMICIRCLES if "position_long" in r else None]})
         files["processed/details.json"] = {"activityId": a["id"], "measurementCount": len(keys),
                                            "metricDescriptors": [{"metricsIndex": i, "key": k} for i, k in enumerate(keys)],
                                            "activityDetailMetrics": rows, "detailsAvailable": True}
@@ -1090,6 +1155,7 @@ def activity_files(a: dict) -> dict[str, object]:
     files["derived/records.csv"] = _csv(samples)
     files["derived/laps.csv"] = _csv(fit_laps)
     files["derived/session.json"] = [session]
+    files.update(_fit_extras(a, samples, laps, start))
     if a["id"] == NO_GARMIN_ZONES:
         del files["processed/hr_zones.json"]
     if a["id"] == FIT_LAPS_ONLY:
@@ -1098,6 +1164,202 @@ def activity_files(a: dict) -> dict[str, object]:
         files["processed/summary.json"] = "not json {"
     if a["id"] == BROKEN_RECORDS:
         files["derived/records.csv"] = "\x00\x01 not, a\nrecords file"
+    if a["id"] == FIT_HR_ZONES_ONLY:
+        del files["processed/hr_zones.json"]
+    if a["id"] == FIT_POWER_ZONES_ONLY:
+        files.pop("processed/power_zones.json", None)
+    if a["id"] == FIT_SPLITS_ONLY:
+        del files["processed/typed_splits.json"], files["processed/split_summaries.json"]
+    if a["id"] == SUMMARY_SPLIT_TOTALS:  # the totals only inside summary.json, as get_activity also gives them
+        totals = files.pop("processed/split_summaries.json")["splitSummaries"]
+        files["processed/summary.json"]["splitSummaries"] = totals
+    return files
+
+
+# ------------------------------------------------------------------ the rest of a workout's files
+
+def _mean(rows: list[dict], key: str) -> float | None:
+    v = [r[key] for r in rows if r.get(key) is not None]
+    return sum(v) / len(v) if v else None
+
+
+def _garmin_dynamics(rows: list[dict]) -> dict:
+    """Running dynamics averages as Garmin's JSON gives them (ms, %, cm, %, cm)."""
+    if _mean(rows, "stance_time") is None:
+        return {}
+    return {"groundContactTime": round(_mean(rows, "stance_time"), 1),
+            "groundContactBalanceLeft": round(_mean(rows, "stance_time_balance"), 2),
+            "verticalOscillation": round(_mean(rows, "vertical_oscillation") / 10, 2),
+            "verticalRatio": round(_mean(rows, "vertical_ratio"), 2),
+            "strideLength": round(_mean(rows, "step_length") / 10, 2)}
+
+
+def _fit_dynamics(rows: list[dict]) -> dict:
+    """Running dynamics averages as a FIT lap or session holds them (ms, %, mm, %, mm)."""
+    if _mean(rows, "stance_time") is None:
+        return {}
+    return {f"avg_{k}": round(_mean(rows, k), 1) for k in
+            ("stance_time", "stance_time_balance", "vertical_oscillation", "vertical_ratio", "step_length")}
+
+
+def _stamp(row: dict) -> datetime:
+    return datetime.fromisoformat(row["timestamp"][:19])
+
+
+def _power_floors(a: dict) -> list[int] | None:
+    return POWER_FLOORS["cycling" if a["type"] in ("road_biking", "indoor_cycling") else "running"] \
+        if a["type"] in ("road_biking", "indoor_cycling", "running") else None
+
+
+def _seconds_in(values: list[float], floors: list[int]) -> list[int]:
+    secs = [0] * len(floors)
+    for v in values:
+        z = sum(1 for f in floors if v >= f)
+        if z:
+            secs[z - 1] += 1
+    return secs
+
+
+def _segments(a: dict, samples: list[dict], laps: list[list[dict]]) -> list[tuple[str, list[dict]]]:
+    """Garmin's typed splits of a run: warm-up, intervals and cool-down for the interval session;
+    run, stand (the pause halfway) and run again for the others."""
+    if a["type"] not in ("running", "trail_running") or not samples:
+        return []
+    if a["id"] == 1000032 and len(laps) > 2:
+        return [("INTERVAL_" + _lap_type(a, i, len(laps)).replace("INTERVAL", "ACTIVE"), rows)
+                for i, rows in enumerate(laps) if rows]
+    gap = next((i for i in range(1, len(samples)) if (_stamp(samples[i]) - _stamp(samples[i - 1])).seconds > 1), None)
+    if gap is None:
+        return [("RWD_RUN", samples)]
+    stand = {"timestamp": (_stamp(samples[gap - 1]) + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S") + "+00:00",
+             "distance": samples[gap - 1].get("distance"), "stand_s": (_stamp(samples[gap]) - _stamp(samples[gap - 1])).seconds - 1}
+    return [("RWD_RUN", samples[:gap]), ("RWD_STAND", [stand]), ("RWD_RUN", samples[gap:])]
+
+
+def _segment_numbers(kind: str, rows: list[dict]) -> dict:
+    secs = rows[0].get("stand_s") or len(rows)
+    d0, d1 = rows[0].get("distance"), rows[-1].get("distance")
+    dist = round(d1 - d0, 1) if d0 is not None and d1 is not None and len(rows) > 1 else 0.0
+    hr = _mean(rows, "heart_rate")
+    return {"duration": float(secs), "movingDuration": 0.0 if kind == "RWD_STAND" else float(secs), "distance": dist,
+            "averageHR": round(hr, 1) if hr else None,
+            "averageSpeed": round(dist / secs, 3) if dist else 0.0, "calories": round(secs / 60 * 10)}
+
+
+def _garmin_extras(a: dict, samples: list[dict], laps: list[list[dict]], start: datetime) -> dict[str, object]:
+    """Garmin's weather, gear, power zones, typed splits and their totals, exercise sets and
+    personal records for one workout, where Garmin has them."""
+    rng = random.Random(SEED * 17 + a["id"])
+    kind, files = a["type"], {}
+    if kind not in ("indoor_cycling", "strength_training") and a["id"] != NO_WEATHER:
+        temp_c = (_mean(samples, "temperature") or 10) + rng.uniform(-1.5, 1.5)
+        wind = rng.uniform(2, 14)
+        direction = rng.randrange(0, 360, 10)
+        files["processed/weather.json"] = {
+            "issueDate": start.strftime("%Y-%m-%dT%H:00:00.000+0000"), "temp": round(temp_c * 9 / 5 + 32),
+            "apparentTemp": round((temp_c - wind / 6) * 9 / 5 + 32), "dewPoint": round((temp_c - 4) * 9 / 5 + 32),
+            "relativeHumidity": rng.randrange(55, 95), "windDirection": direction,
+            "windDirectionCompassPoint": ["n", "ne", "e", "se", "s", "sw", "w", "nw"][round(direction / 45) % 8],
+            "windSpeed": round(wind), "windGust": round(wind * 1.6) if wind > 9 else None,
+            "weatherTypeDTO": {"weatherTypeId": None, "desc": rng.choice(CONDITIONS), "image": None}}
+    if kind in GEAR:
+        files["processed/gear.json"] = [{"gearPk": 1, "uuid": uuid, "gearMakeName": make, "gearModelName": model,
+                                         "gearTypeName": gtype, "gearStatusName": "active", "displayName": name,
+                                         "customMakeModel": "", "dateBegin": "2025-09-01T00:00:00.0",
+                                         "dateEnd": None, "maximumMeters": 800000.0 if gtype == "Shoes" else 0.0}
+                                        for name, make, model, gtype, uuid in GEAR[kind]]
+    floors = _power_floors(a)
+    watts = [r["power"] for r in samples if r.get("power") is not None]
+    if floors and watts:
+        files["processed/power_zones.json"] = [{"zoneNumber": z + 1, "secsInZone": float(s), "zoneLowBoundary": floors[z]}
+                                               for z, s in enumerate(_seconds_in(watts, floors))]
+    segments = _segments(a, samples, laps)
+    if segments:
+        splits, totals = [], {}
+        for kind_key, rows in segments:
+            numbers = _segment_numbers(kind_key, rows)
+            splits.append({"type": kind_key, "startTimeGMT": _stamp(rows[0]).strftime("%Y-%m-%dT%H:%M:%S") + ".0",
+                           **numbers})
+            tot = totals.setdefault(kind_key, {"splitType": kind_key, "noOfSplits": 0, "duration": 0.0,
+                                               "movingDuration": 0.0, "distance": 0.0, "calories": 0})
+            tot["noOfSplits"] += 1
+            for k in ("duration", "movingDuration", "distance", "calories"):
+                tot[k] = round(tot[k] + numbers[k], 1)
+        files["processed/typed_splits.json"] = {"activityId": a["id"], "splits": splits}
+        files["processed/split_summaries.json"] = {"activityId": a["id"], "splitSummaries": list(totals.values())}
+    if kind == "strength_training" and a["id"] != FIT_SETS_ONLY:
+        files["processed/exercise_sets.json"] = {"activityId": a["id"], "exerciseSets": [
+            {"exercises": [{"probability": 97.5, "category": c.upper(), "name": n.upper()}] if c else [],
+             "duration": float(secs), "repetitionCount": reps, "weight": kg * 1000 if kg is not None else None,
+             "setType": set_type, "startTime": t.strftime("%Y-%m-%dT%H:%M:%S") + ".0", "messageIndex": i}
+            for i, (c, n, reps, kg, secs, set_type, t) in enumerate(_set_list(start))]}
+    if a["id"] in PERSONAL_RECORDS:
+        files["processed/personal_records.json"] = [
+            {"id": i + 1, "typeId": type_id, "status": "ACCEPTED", "activityId": a["id"], "activityType": kind,
+             "value": value, "prStartTimeGmt": int((start + timedelta(seconds=at) - datetime(1970, 1, 1)).total_seconds()) * 1000}
+            for i, (type_id, value, at) in enumerate(PERSONAL_RECORDS[a["id"]])]
+    return files
+
+
+def _set_list(start: datetime) -> list[tuple]:
+    """The sets of a strength session with the rests between them:
+    (category, name, reps, kg, seconds, ACTIVE or REST, start time as naive UTC)."""
+    out, t = [], start + timedelta(seconds=300)
+    for i, (category, name, reps, kg, secs) in enumerate(SETS):
+        out.append((category, name, reps, kg, secs, "ACTIVE", t))
+        t += timedelta(seconds=secs)
+        if i + 1 < len(SETS):
+            out.append((None, None, None, None, 90, "REST", t))
+            t += timedelta(seconds=90)
+    return out
+
+
+def _fit_extras(a: dict, samples: list[dict], laps: list[list[dict]], start: datetime) -> dict[str, object]:
+    """The FIT messages fit.derive_activity keeps as JSON beside records.csv: time in zones (for
+    the workouts in FIT_ZONES), typed splits and their totals (for FIT_SPLITS_ONLY, instead of
+    Garmin's), and the sets of FIT_SETS_ONLY."""
+    from garmin_fit_sdk import Profile
+    files: dict[str, object] = {}
+    iso = lambda t: t.strftime("%Y-%m-%d %H:%M:%S") + "+00:00"  # noqa: E731  (json.dumps(default=str) of a datetime)
+    if a["id"] in FIT_ZONES:
+        floors, top = ZONES["CYCLING" if "cycl" in a["type"] or "biking" in a["type"] else "DEFAULT"]
+        hrs = [r["heart_rate"] for r in samples if r.get("heart_rate") is not None]
+        below = sum(1 for h in hrs if h < floors[0])
+        tiz = {"timestamp": iso(_stamp(samples[-1])), "reference_mesg": "session", "reference_index": 0,
+               "time_in_hr_zone": [float(below), *map(float, _seconds_in(hrs, floors))],
+               "hr_zone_high_boundary": [f - 1 for f in floors] + [top], "hr_calc_type": "percent_max_hr",
+               "max_heart_rate": top}
+        pfloors = _power_floors(a)
+        watts = [r["power"] for r in samples if r.get("power") is not None]
+        if pfloors and watts:
+            tiz["time_in_power_zone"] = [0.0, *map(float, _seconds_in(watts, pfloors))]
+            tiz["power_zone_high_boundary"] = [0] + [f - 1 for f in pfloors[1:]] + [2000]
+        lap_tiz = {**tiz, "reference_mesg": "lap"}
+        files["derived/time_in_zone.json"] = [lap_tiz, tiz]
+    if a["id"] == FIT_SPLITS_ONLY:
+        segs = _segments(a, samples, laps)
+        fit_splits, totals = [], {}
+        for i, (kind_key, rows) in enumerate(segs):
+            n = _segment_numbers(kind_key, rows)
+            fit_splits.append({"message_index": i, "split_type": kind_key.lower(), "start_time": iso(_stamp(rows[0])),
+                               "total_elapsed_time": n["duration"], "total_timer_time": n["duration"],
+                               "total_moving_time": n["movingDuration"], "total_distance": n["distance"],
+                               "avg_heart_rate": int(n["averageHR"]) if n["averageHR"] else None,
+                               "avg_speed": n["averageSpeed"], "total_calories": n["calories"]})
+            tot = totals.setdefault(kind_key, {"message_index": len(totals), "split_type": kind_key.lower(),
+                                               "num_splits": 0, "total_timer_time": 0.0, "total_distance": 0.0})
+            tot["num_splits"] += 1
+            tot["total_timer_time"] += n["duration"]
+            tot["total_distance"] = round(tot["total_distance"] + n["distance"], 1)
+        files["derived/splits.json"] = fit_splits
+        files["derived/split_summaries.json"] = list(totals.values())
+    if a["id"] == FIT_SETS_ONLY:
+        names = {cat: {v: k for k, v in Profile["types"][f"{cat}_exercise_name"].items()} for cat, *_ in SETS}
+        files["derived/sets.json"] = [
+            {"timestamp": iso(t + timedelta(seconds=secs)), "duration": float(secs), "repetitions": reps,
+             "weight": kg, "set_type": set_type.lower(), "start_time": iso(t),
+             **({"category": [c], "category_subtype": [names[c][n]]} if c else {}), "message_index": i}
+            for i, (c, n, reps, kg, secs, set_type, t) in enumerate(_set_list(start))]
     return files
 
 

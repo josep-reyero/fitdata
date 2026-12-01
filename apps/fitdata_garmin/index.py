@@ -13,11 +13,12 @@ contract, section 4). fitdata-garmin keeps in it:
     garmin_samples, garmin_sleep_stages
                       its own tables of the series through the day and the night, for the most
                       recent intraday_days days of the archive only (config.py; default 60)
-    garmin_activities, garmin_activity_samples, garmin_activity_hr_zones, garmin_activity_laps
+    garmin_activities, garmin_activity_*
                       its own tables of each activity's detail (extract_activity.py): one row
-                      per activity, its samples (every second for the most recent
+                      per activity, its samples and its route (every second for the most recent
                       activity_seconds_days, every 10 seconds before), its time in heart-rate
-                      zones and its laps
+                      and power zones, its power curve, its laps, typed splits and their totals,
+                      strength sets, weather, gear and personal records
 
 The activity tables are kept from one run to the next: an activity is read again only when its
 files changed (garmin_activities.files_digest: its activity.json, the sizes of the files it is
@@ -508,9 +509,9 @@ def _write_activities(db: sqlite3.Connection, plan: dict[str, Any]) -> tuple[int
         rows = _extract_activity(a, item, plan.get("zones"))
         for t in xa.TABLES:
             cols = xa.columns(t)
-            if t == xa.SAMPLES:
+            if t in xa.POSITIONAL:
                 db.executemany(f'INSERT OR REPLACE INTO "{t}" VALUES ({", ".join("?" * len(cols))})', rows[t])
-                samples += len(rows[t])
+                samples += len(rows[t]) if t == xa.SAMPLES else 0
             else:
                 _insert(db, t, cols, rows[t], None)
     return len(changed), samples

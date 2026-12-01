@@ -49,12 +49,19 @@ up on these pages without changing them, and fitdata-garmin's tables listed in i
 (readings through the day and the night as `date`, `series`, `at` (local `HH:MM`), `value`) and
 `garmin_sleep_stages`; and each workout's detail, keyed by `activity_id` (the `id` of
 `activities`): `garmin_activities` (its sport and sub-sport names, maxima, normalized power,
-temperatures, feel and effort), `garmin_activity_samples` (`t` seconds from the start, `at` local
+temperatures, feel and effort, running dynamics averages, start and end point and the box around
+its route), `garmin_activity_samples` (`t` seconds from the start, `at` local
 `YYYY-MM-DD HH:MM:SS`, `heart_rate`, `speed_mps`, `cadence`, `power_w`, `altitude_m`, `distance_m`,
-`temperature_c`), `garmin_activity_hr_zones` (`zone`, `low_bpm`, `high_bpm`, `seconds`) and
-`garmin_activity_laps`. The tables behind the views (`days__rows`, `activities__rows`) and
-`garmin_files` stay out of the dashboard data. The index has no GPS positions, so no page can
-show a route.
+`temperature_c`, and on a run `ground_contact_ms`, `ground_contact_balance_left_pct`,
+`vertical_oscillation_cm`, `vertical_ratio_pct`, `stride_length_m`), `garmin_activity_track`
+(`t`, `lat`, `lon`: the route in degrees, for maps), `garmin_activity_hr_zones` (`zone`,
+`low_bpm`, `high_bpm`, `seconds`), `garmin_activity_power_zones` (`zone`, `low_w`, `high_w`,
+`seconds`), `garmin_activity_power_curve` (`duration_s`, `power_w`, `start_s`),
+`garmin_activity_laps`, `garmin_activity_splits` and `garmin_activity_split_summaries` (run, walk
+and stand; intervals; climbs: `kind`), `garmin_activity_sets` (exercise, reps, weight, rest),
+`garmin_activity_weather`, `garmin_activity_gear` and `garmin_activity_personal_records`. The
+tables behind the views (`days__rows`, `activities__rows`) and `garmin_files` stay out of the
+dashboard data.
 
 **Look.** `theme.yaml` sets warm paper and ink in light mode and a soft charcoal in dark mode,
 with the system's own fonts (nothing is downloaded). `styles/10-families.css` gives each family
@@ -74,15 +81,17 @@ the end.
 
 ## Try it with the sample data
 
-`fixtures/fitdata-sample.db` is a small made-up index (about 4 MB): 120 days and 34 activities
+`fixtures/fitdata-sample.db` is a small made-up index (about 6 MB): 120 days and 34 activities
 with the same tables, views and columns as a real `fitdata.sqlite`, made from a fake archive with
 the files Garmin gives (sleep, stress, Body Battery, HRV, readiness, training status, weigh-ins
 and the rest), and readings through the day and night for the last 7 days. Its workouts have
-their samples (every second for the last 14 days, every 10 seconds before), zones and laps:
-among them a 39-minute run with GPS in its files, a ride with power and cadence, a strength
-session without distance, a run without heart rate, a hike with Garmin's chart series only (no
-FIT file), and workouts whose zones come from the account's zones or whose laps come from the
-FIT. It includes the gaps a real archive has: days without the watch, a missing day, nights
+their samples and routes (every second for the last 14 days, every 10 seconds before), zones and
+laps: among them a 39-minute run with running dynamics, running power, its route, weather and
+shoes, a ride with power zones and a power curve, strength sessions with their sets, an interval
+run with its typed splits, a run with personal records, a run without heart rate, a hike with
+Garmin's chart series only (no FIT file), and workouts whose zones come from the FIT or the
+account's zones, or whose laps, splits or sets come from the FIT. Every route lies in the open sea
+near 0 N 0 E. It includes the gaps a real archive has: days without the watch, a missing day, nights
 without sleep or HRV data, nights without SpO2, a sick week, empty and broken files.
 `fixtures/new-watch/fitdata-new-watch.db` is
 the same for an account that has just started: the watch put on at 10:40 on the first of 5
@@ -166,6 +175,12 @@ Tips that keep the numbers honest:
   strength session no speed, a run with the strap off no heart rate): `hide_empty: true` again.
   Pace is `1000.0 / nullif(speed_mps, 0)` seconds per km; cadence is steps per minute on foot and
   revolutions per minute on a bike.
+- A route map reads `garmin_activity_track` for one `activity_id`. A query returns at most 5000
+  rows, so a workout longer than 80 minutes at one point a second needs every second or third
+  point (`AND t % 2 = 0`). Join `garmin_activity_samples` on `activity_id` and `t` to colour a
+  route by heart rate or pace. An indoor workout has no route.
+- Weather, gear, personal records, power zones, sets and typed splits exist only where Garmin or
+  the watch recorded them: give their panels `hide_empty: true`.
 - The chosen day: `WITH sel AS (SELECT min(:day, (SELECT max(date) FROM days WHERE has_data = 1)) AS d)`
   shows the latest day with data when the chosen one has not synced yet.
 - Compare with your usual only once it exists: count the days it is made of and return the

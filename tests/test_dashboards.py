@@ -41,7 +41,9 @@ SLUGS = ("overview", "sleep", "health", "workouts")
 SHARED = ("days", "activities")
 GARMIN = ("garmin_sleep", "garmin_daily", "garmin_training", "garmin_body_battery_events", "garmin_samples",
           "garmin_sleep_stages", "garmin_activities", "garmin_activity_samples", "garmin_activity_hr_zones",
-          "garmin_activity_laps")
+          "garmin_activity_laps", "garmin_activity_track", "garmin_activity_power_zones", "garmin_activity_power_curve",
+          "garmin_activity_splits", "garmin_activity_split_summaries", "garmin_activity_sets", "garmin_activity_weather",
+          "garmin_activity_gear", "garmin_activity_personal_records")
 LATEST = "2026-05-04"       # the latest day of both samples
 NO_WATCH = "2026-02-13"     # a day the watch was not worn
 OLD_DAY = "2026-04-01"      # a day with daily numbers but before the window kept through the day

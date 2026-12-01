@@ -92,12 +92,16 @@ breathing, SpO2, steps and sleep stages) for the most recent `intraday_days` day
 11 MB for 60 days; every older day keeps its daily numbers. `0` keeps none.
 
 Every workout keeps its detail in the index: its samples (heart rate, speed, cadence, power,
-altitude, distance, temperature), its time in heart-rate zones and its laps. The samples are kept
-every second for the workouts of the most recent `activity_seconds_days` days and every 10
-seconds before (`0`: every 10 seconds for all), about 70 bytes a sample: five years of five
-one-hour workouts a week take about 50 MB this way, against about 330 MB at one a second. The
-full series and the route stay in the files: the index holds no GPS positions. Each index run
-reads again only the workouts whose files changed; `fitdata garmin index --full` reads them all.
+altitude, distance, temperature and, on a run, the running dynamics), its route (latitude and
+longitude), its time in heart-rate and power zones, its power curve, its laps, typed splits and
+their totals, strength sets, weather, gear and the personal records it set. The samples and the
+route are kept every second for the workouts of the most recent `activity_seconds_days` days and
+every 10 seconds before (`0`: every 10 seconds for all), at the same seconds, so a route joins its
+heart rate. A sample takes about 70 bytes (about 120 with running dynamics and running power) and
+a point of the route about 33: five years of five one-hour workouts a week take about 85 MB this
+way (about 65 MB of samples, 20 MB of routes and 2 MB for the rest), against about 580 MB at one a
+second. Each index run reads again only the workouts whose files changed;
+`fitdata garmin index --full` reads them all.
 
 On any other machine, to read that archive over SSH:
 
@@ -159,7 +163,7 @@ It keeps itself current with four jobs:
 | `activities` | every 10 min | new activities (`activities-sync --days 2`) |
 | `today` | every 30 min | today's health data so far (`sync --days 1`), so the dashboards stay current |
 | `daily` | 07:30, 13:30, 22:30 | the last 3 days again (`sync --days 3`): late watch syncs, and sleep, HRV and readiness, which settle the next morning |
-| `backfill` | 02:15 | 90 more days of history until it's complete (`backfill --max-days 90`) |
+| `backfill` | 02:15 | 90 more days of history until it's complete (`backfill --max-days 90`); and up to 300 archived workouts decoded again from their stored FIT file when **fitdata** takes more from it, with no call to Garmin |
 
 **With `mes`**, the jobs are `[jobs.*]` in the app's [`app.toml`](apps/fitdata_garmin/app.toml),
 each with the Garmin hosts it talks to, a memory cap and a time limit; `mes` installs and runs them
@@ -213,7 +217,10 @@ fitdata garmin status      # archive overview: days, activities, last sync, logi
 factors, training status and load, VO2 max, scores, race predictions), `garmin_body_battery_events`,
 `garmin_samples` and `garmin_sleep_stages` (readings through the day and the night, kept for the
 most recent `intraday_days`, 60 by default), each workout's detail (`garmin_activities`,
-`garmin_activity_samples`, `garmin_activity_hr_zones`, `garmin_activity_laps`, keyed by
+`garmin_activity_samples`, `garmin_activity_track`, `garmin_activity_hr_zones`,
+`garmin_activity_power_zones`, `garmin_activity_power_curve`, `garmin_activity_laps`,
+`garmin_activity_splits`, `garmin_activity_split_summaries`, `garmin_activity_sets`,
+`garmin_activity_weather`, `garmin_activity_gear`, `garmin_activity_personal_records`, keyed by
 `activity_id`) and `garmin_files`. `fitdata garmin schema` lists every column. Numbers come back
 as Garmin gave them. It returns at most 1000 rows unless you pass `--limit N`, and says on stderr when there are more; a query may run for 30 seconds at
 most, in memory only, and one at a time per archive (a second one meanwhile exits 75: try again in
@@ -496,7 +503,8 @@ compressed at zstd level 19 and written in its own transaction; it runs once.
         activity.json               what the activity is: type, name, times, totals, training effect
         raw/*.fit                   original activity file
         processed/<source>.json     summary, details, splits, zones, weather, gear, ...
-        derived/records.csv         per-sample records; laps.csv; session.json
+        derived/records.csv         per-sample records; laps.csv; the FIT's session, time in
+                                    zones, sets, splits and split totals as JSON
 <data_dir>/garmin/account/          profile, devices, zones, gear, personal records
 <data_dir>/fitdata.sqlite           the project's shared database: the index (views days and
                                     activities over days__rows and activities__rows; the

@@ -33,8 +33,8 @@ Guidelines:
 - **Dates:** dates are the user's local calendar days (YYYY-MM-DD). Sleep, HRV and Training
   Readiness for a night are stored on the morning's date.
 - **Size:** `--records` can be large (one row per second). Use `--every` and `--columns`, or
-  `sql` on `garmin_activity_samples` with a `WHERE activity_id = ...` (and `t % 10 = 0` for a
-  long workout).
+  `sql` on `garmin_activity_samples` or `garmin_activity_track` with a `WHERE activity_id = ...`
+  (and `t % 10 = 0` for a long workout).
 - **Missing values:** `null` means the watch or Garmin had no value, so don't treat it as zero.
   `fitdata garmin day DATE` lists `sources_with_data`.
 - **Garmin's metrics:** numbers like Training Effect, load, VO2 max, readiness and Body Battery
@@ -57,16 +57,35 @@ Guidelines:
   files. Each workout's detail, one table per part, all keyed by `activity_id` (the `id` of
   `activities`): `garmin_activities` (one row per activity: sport and sub-sport names, maximum
   speed, power and cadence, normalized power, elevation and temperature range, Garmin's training
-  effect messages, feel and perceived effort, steps, Body Battery change, and how its detail was
-  made), `garmin_activity_samples` (`t` seconds from the start, `at` local
-  `YYYY-MM-DD HH:MM:SS`, `heart_rate` bpm, `speed_mps`, `cadence` (steps per minute on foot,
-  revolutions per minute on a bike), `power_w`, `altitude_m`, `distance_m`, `temperature_c`;
-  every second for the most recent `activity_seconds_days`, 90 by default, every 10 seconds
-  before), `garmin_activity_hr_zones` (`zone` 1 to 5, `low_bpm`, `high_bpm`, `seconds`) and
-  `garmin_activity_laps` (`lap`, `start_s`, `duration_s`, distance, heart rate, speed, power,
-  cadence, ascent and descent, calories, `type` such as `active`, `rest`, `warmup`). Pace is
-  `1000 / speed_mps` seconds per km. The index holds no GPS positions: the route stays in the
-  files. `fitdata garmin --json schema` lists every column. `sql` reads nothing else.
+  effect messages, feel and perceived effort, steps, Body Battery change, running dynamics
+  averages, `start_lat`/`start_lon`, `end_lat`/`end_lon` and the box `min_lat`..`max_lon` in
+  degrees, and how its detail was made: the `*_source` columns), `garmin_activity_samples` (`t`
+  seconds from the start, `at` local `YYYY-MM-DD HH:MM:SS`, `heart_rate` bpm, `speed_mps`,
+  `cadence` (steps per minute on foot, revolutions per minute on a bike), `power_w` (running
+  power on foot), `altitude_m`, `distance_m`, `temperature_c`, and on a run
+  `ground_contact_ms`, `ground_contact_balance_left_pct`, `vertical_oscillation_cm`,
+  `vertical_ratio_pct`, `stride_length_m`; every second for the most recent
+  `activity_seconds_days`, 90 by default, every 10 seconds before), `garmin_activity_track`
+  (`t`, `lat`, `lon` in degrees, at the samples' seconds, only where the watch had a fix: join it
+  to the samples on `activity_id` and `t`), `garmin_activity_hr_zones` (`zone` 1 to 5, `low_bpm`,
+  `high_bpm`, `seconds`), `garmin_activity_power_zones` (`zone`, `low_w`, `high_w`, `seconds`),
+  `garmin_activity_power_curve` (`duration_s` from 1 s to 5 h, the best average `power_w` over it,
+  and its `start_s`), `garmin_activity_laps` (`lap`, `start_s`, `duration_s`, distance, heart
+  rate, speed, power, cadence, ascent and descent, calories, `type` such as `active`, `rest`,
+  `warmup`, running dynamics averages), `garmin_activity_splits` (Garmin's typed splits: `type`
+  as Garmin names it, `rwd_run`, and `kind` in a word, `run`, `walk`, `stand`, `warmup`,
+  `active`, `rest`, `climb`; with times, distance, heart rate, speed, power, ascent),
+  `garmin_activity_split_summaries` (their totals per `type`, with the number of `splits`),
+  `garmin_activity_sets` (a strength session's `set_number`, `type` `active` or `rest`,
+  `category` and `exercise`, `reps`, `weight_kg`, `duration_s`, `rest_s` after the set,
+  `start_s`), `garmin_activity_weather` (`temperature_c`, `feels_like_c`, `dew_point_c`,
+  `humidity_pct`, `wind_speed_kmh`, `wind_gust_kmh`, `wind_direction_deg` and `wind_direction`,
+  `condition`, as Garmin reports them), `garmin_activity_gear` (`name`, `make`, `model`, `type`
+  such as `Shoes`, `status`, `gear_uuid` to group workouts by gear) and
+  `garmin_activity_personal_records` (`type_id`, `record` such as `5 km` where known, `value` in
+  `unit` `s` or `m`). Pace is `1000 / speed_mps` seconds per km. The place name is
+  `activities.location`. A part neither Garmin nor the watch recorded has no rows (no rows means
+  not recorded, never zero). `fitdata garmin --json schema` lists every column. `sql` reads nothing else.
 - **Exit codes:** 0 ok, 1 error, 2 usage (fix the command), 3 not found, 4 not allowed (your
   `MES_ALLOW` level is too low: ask the person), 5 refused for safety, 6 needs a person (with
   `--json`, stdout has a `needs_human` result: show its `action`, for example "run `**fitdata**
@@ -96,15 +115,20 @@ Guidelines:
   - `migrate.py`: `migrate-storage` (copy, verify by SHA-256, switch, never delete).
   - `endpoints.py`: every Garmin source fetched, with descriptions.
   - `sync.py`: downloading and manifests.
-  - `fit.py`: FIT decoding with Garmin's SDK.
+  - `fit.py`: FIT decoding with Garmin's SDK; `derive_activity` writes `derived/` (records,
+    laps, and the session, time-in-zone, set and split messages as JSON). When it writes more,
+    bump `DERIVE_VERSION`: `backfill` then derives the archived activities again from their
+    stored FIT (`sync.rederive`, up to `REDERIVE_PER_RUN` a run, no call to Garmin).
   - `index.py`: its rows in the project's shared database (`fitdata.sqlite`), from `schema.sql`.
   - `extract.py`: what the index takes from each day's processed files: the `days` columns
     beyond `day.json` (`DAY_COLUMNS`) and the `garmin_*` tables (`TABLES`, with their DDL). Every
     field is read defensively: a missing, empty, null or odd value becomes NULL, never an error.
   - `extract_activity.py`: what the index takes from each activity's files (`TABLES`, with their
-    DDL): its headline, samples, time in heart-rate zones and laps, each from the FIT-derived
-    files or Garmin's, with the fallbacks in its docstring. It never reads a position. When what
-    it takes changes, bump `VERSION`, so the next index reads every activity again.
+    DDL): its headline, samples, route, time in heart-rate and power zones, power curve, laps,
+    typed splits and their totals, sets, weather, gear and personal records, each from the
+    FIT-derived files or Garmin's, with the fallbacks and units in its docstring. Positions are
+    only in `garmin_activity_track` and the headline's `*_lat`/`*_lon` columns. When what it
+    takes changes, bump `VERSION`, so the next index reads every activity again.
   - `schema.sql`: the exact text `mes db schema --sql` prints for the project's `project.toml`.
     `index` runs its tables and indexes every time, and its views only when they are missing:
     once they exist, `mes db sync` keeps them in line with the project's apps (a second app's rows
