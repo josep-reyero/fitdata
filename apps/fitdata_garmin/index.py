@@ -13,6 +13,17 @@ contract, section 4). fitdata-garmin keeps in it:
     garmin_samples, garmin_sleep_stages
                       its own tables of the series through the day and the night, for the most
                       recent intraday_days days of the archive only (config.py; default 60)
+    garmin_activities, garmin_activity_samples, garmin_activity_hr_zones, garmin_activity_laps
+                      its own tables of each activity's detail (extract_activity.py): one row
+                      per activity, its samples (every second for the most recent
+                      activity_seconds_days, every 10 seconds before), its time in heart-rate
+                      zones and its laps
+
+The activity tables are kept from one run to the next: an activity is read again only when its
+files changed (garmin_activities.files_digest: its activity.json, the sizes of the files it is
+read from, the step its samples are kept at and the account's zones), or with `index --full`.
+Either way they hold the rows a run from nothing would make. An activity whose files are gone
+loses its rows.
 
 Readers use the views days and activities, which schema.sql creates when they are missing (once
 they exist, `mes db sync` keeps them in line with project.toml); never the __rows tables.
@@ -31,6 +42,7 @@ the archive keys, which are the same as the files' paths relative to data_dir.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -40,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, extract, paths, storage
+from . import extract_activity as xa
 from .errors import FitdataError, Temporary
 from .safefs import make_lock_file
 
@@ -49,7 +62,7 @@ APP = "fitdata-garmin"           # the source of every row this app writes ([app
 SHARED = ("days", "activities")  # [data] writes in app.toml
 FILES_TABLE = "garmin_files"     # [data] tables in app.toml, with extract.TABLES
 FILES_COLUMNS = ("path", "kind", "date", "activity_id", "bytes")
-APP_TABLES = (FILES_TABLE, *extract.TABLES)  # every table of this app, in app.toml's order
+APP_TABLES = (FILES_TABLE, *extract.TABLES, *xa.TABLES)  # every table of this app, in app.toml's order
 # The processed sources the index reads for every day, and those it reads only for the days whose
 # series it keeps (extract.day). Other sources stay in the files.
 DAY_SOURCES = ("daily_summary", "sleep", "stress", "body_battery", "body_battery_events", "respiration", "spo2",
@@ -199,9 +212,53 @@ def intraday_days() -> int:
     return config.load().intraday_days
 
 
-def _collect() -> tuple[list[dict], list[dict], list[dict], dict[str, list]]:
+def activity_seconds_days() -> int:
+    return config.load().activity_seconds_days
+
+
+def _first_day(newest: str | None, keep: int) -> str | None:
+    """The first of the `keep` most recent days ending on `newest` (None: none are kept)."""
+    try:
+        return (_date.fromisoformat(newest) - _timedelta(days=keep - 1)).isoformat() if newest and keep > 0 else None
+    except ValueError:  # a folder named like a date that is not one (2026-02-30)
+        return None
+
+
+def _account_zones(a: storage.Archive) -> tuple[Any, str]:
+    """The account's heart-rate zones (parsed, or None) and a short signature of the parts the
+    index uses, so an activity whose zones come from them is read again when they change."""
+    try:
+        zones = a.read_json(xa.ZONES_KEY)
+    except Exception as e:  # noqa: BLE001  (a damaged file: activities keep Garmin's own zones)
+        log.warning("index: could not read %s (%s); zones are not worked out from it", xa.ZONES_KEY, type(e).__name__)
+        zones = None
+    used = [[z.get(k) for k in ("sport", "maxHeartRateUsed", *(f"zone{n}Floor" for n in range(1, 6)))]
+            for z in (zones if isinstance(zones, list) else [zones]) if isinstance(z, dict)]
+    return zones, hashlib.sha256(json.dumps(used, default=str).encode()).hexdigest()[:16]
+
+
+def _activity_plan(acts: dict[Any, dict], manifests: dict[Any, dict], sizes: dict[str, int], newest: str | None,
+                   zones_sig: str) -> list[dict]:
+    """For every activity: its id, folder, manifest, the step its samples are kept at and the
+    digest of what its detail is made from."""
+    first = _first_day(newest, activity_seconds_days())
+    out = []
+    for aid, row in acts.items():
+        akey = row["dir"]
+        folder_date = akey.split("/")[3] if akey.count("/") >= 3 else ""
+        every = 1 if first is not None and folder_date >= first else xa.THINNED_EVERY_S
+        files = [[n, sizes.get(f"{akey}/{n}")] for n in xa.FILES]
+        digest = hashlib.sha256(json.dumps([xa.VERSION, every, zones_sig, files, manifests.get(aid)],
+                                           sort_keys=True, default=str).encode()).hexdigest()[:32]
+        out.append({"id": aid, "dir": akey, "manifest": manifests.get(aid) or {}, "every": every, "digest": digest,
+                    "sizes": {n: size for n, size in files if size is not None}})
+    return out
+
+
+def _collect() -> tuple[list[dict], list[dict], list[dict], dict[str, list], dict[str, Any]]:
     """Day rows, activity rows, file rows and the rows of the app's detail tables, all read before
-    anything is written."""
+    anything is written; and the plan for the activity tables, whose files are read while they
+    are written (only those that changed, one activity at a time)."""
     a = storage.archive()
     entries = a.walk(paths.DAYS_KEY)
     day_rows, act_rows = _manifests(a, entries)
@@ -222,12 +279,8 @@ def _collect() -> tuple[list[dict], list[dict], list[dict], dict[str, list]]:
     # Garmin's detail for each day, from its processed files; the series through the day only for
     # the most recent days of the archive.
     detail: dict[str, list] = {t: [] for t in extract.TABLES}
-    keep = intraday_days()
     newest = max((d for d in days if isinstance(d, str) and _DATE.fullmatch(d)), default=None)
-    try:
-        first_kept = (_date.fromisoformat(newest) - _timedelta(days=keep - 1)).isoformat() if newest and keep > 0 else None
-    except ValueError:  # a folder named like a date that is not one (2026-02-30)
-        first_kept = None
+    first_kept = _first_day(newest, intraday_days())
     for d, row in sorted(days.items(), key=lambda kv: str(kv[0])):
         if not (isinstance(d, str) and _DATE.fullmatch(d)):
             continue  # no detail for a day whose date is not a calendar date
@@ -250,6 +303,7 @@ def _collect() -> tuple[list[dict], list[dict], list[dict], dict[str, list]]:
         if name.endswith(".fit") and folder.endswith("/raw"):
             raw_fits.setdefault(folder[:-4], []).append(k)
     acts: dict[Any, dict] = {}
+    manifests: dict[Any, dict] = {}
     for key, m in act_rows:
         fit = min(raw_fits.get(key, []), default=None)
         row = ({k: v for k, v in m.items() if k not in ("sources", "derived", "layout_version")}
@@ -258,6 +312,7 @@ def _collect() -> tuple[list[dict], list[dict], list[dict], dict[str, list]]:
             skipped += 1
             continue
         acts[row["id"]] = row
+        manifests[row["id"]] = m
     if skipped:
         log.warning("index: left out %d day or activity file(s) without a usable date or id; the "
                     "others are indexed", skipped)
@@ -270,7 +325,13 @@ def _collect() -> tuple[list[dict], list[dict], list[dict], dict[str, list]]:
         kind = "/".join(x for x in rel[2:-1] if not x[:4].isdigit()) or "day"
         aid = rel[3].rsplit("-", 1)[-1] if len(rel) > 3 and rel[2] == "activities" else None
         files.append({"path": e.key, "kind": kind, "date": rel[1], "activity_id": aid, "bytes": e.size})
-    return list(days.values()), list(acts.values()), files, detail
+
+    zones, zones_sig = _account_zones(a)
+    newest_act = max((str(r["dir"]).split("/")[3] for r in acts.values() if str(r["dir"]).count("/") >= 3), default=None)
+    plan = {"zones": zones,
+            "activities": _activity_plan(acts, manifests, {e.key: e.size for e in entries},
+                                         max(filter(None, (newest, newest_act)), default=None), zones_sig)}
+    return list(days.values()), list(acts.values()), files, detail, plan
 
 
 # ------------------------------------------------------------------ writing
@@ -322,15 +383,18 @@ def _insert(db: sqlite3.Connection, table: str, columns: list[str] | tuple[str, 
     db.executemany(sql, [([source] if source else []) + [_value(r.get(c)) for c in columns] for r in rows])
 
 
-def rebuild() -> None:
-    days, acts, files, detail = _collect()  # read everything before the write transaction starts
+def rebuild(full: bool = False) -> None:
+    """Rebuild the index from the files. Activities whose files did not change keep their detail
+    rows, unless `full`: then every activity is read again."""
+    days, acts, files, detail, plan = _collect()  # read everything before the write transaction starts
+    plan["full"] = full
     statements = schema_statements()
     expected = expected_columns()
     (paths.DB.parent / (paths.DB.name + ".tmp")).unlink(missing_ok=True)  # a stray temporary file, never used
     # The lock of `fitdata sql`, made here so that sql can take it where it may only read the data folder.
     make_lock_file(paths.SQL_LOCK)
     try:
-        _write(statements, expected, days, acts, files, detail)
+        _write(statements, expected, days, acts, files, detail, plan)
     except sqlite3.OperationalError as e:
         if "locked" in str(e) or "busy" in str(e):
             raise Temporary(f"The shared database {paths.DB} was busy for more than {BUSY_TIMEOUT_S} seconds "
@@ -350,7 +414,7 @@ def _broken(e: sqlite3.DatabaseError) -> FitdataError:
 
 
 def _write(statements: list[str], expected: dict[str, list[tuple]], days: list[dict], acts: list[dict],
-           files: list[dict], detail: dict[str, list]) -> None:
+           files: list[dict], detail: dict[str, list], plan: dict[str, Any] | None = None) -> None:
     db = connect()
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -372,6 +436,7 @@ def _write(statements: list[str], expected: dict[str, list[tuple]], days: list[d
                 for s in extract.ddl(table):
                     db.execute(s)
                 _insert(db, table, extract.columns(table), rows, None)
+            done = _write_activities(db, plan or {"activities": [], "zones": None, "full": True})
             db.execute("COMMIT")
         except BaseException:
             if db.in_transaction:
@@ -381,5 +446,71 @@ def _write(statements: list[str], expected: dict[str, list[tuple]], days: list[d
         db.close()
     if dropped:
         log.info("index: rebuilt the index: its tables did not match the project's schema (%s)", ", ".join(dropped))
-    log.info("index: %d days, %d activities, %d files, %d samples -> %s", len(days), len(acts), len(files),
-             len(detail.get("garmin_samples") or []), paths.DB.name)
+    log.info("index: %d days, %d activities (%d read again, %d activity samples), %d files, %d samples -> %s",
+             len(days), len(acts), done[0], done[1], len(files), len(detail.get("garmin_samples") or []), paths.DB.name)
+
+
+# ------------------------------------------------------------------ the activity tables
+
+def _activity_tables_match(db: sqlite3.Connection) -> bool:
+    """True when every activity table exists exactly as this version makes it."""
+    stored = dict(db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN "
+                             f"({', '.join('?' * len(xa.TABLES))})", tuple(xa.TABLES)).fetchall())
+    return all(stored.get(t) == xa.ddl(t)[0] for t in xa.TABLES)
+
+
+def _reader(a: storage.Archive, akey: str, sizes: dict[str, int | None]):
+    def read(name: str) -> bytes | None:
+        size = sizes.get(name)
+        if size is None:
+            return None
+        if size > xa.MAX_FILE_BYTES:
+            log.warning("index: %s/%s is larger than %d MB, so that part of the activity's detail is left out",
+                        akey, name, xa.MAX_FILE_BYTES // 2**20)
+            return None
+        return a.read(f"{akey}/{name}")
+    return read
+
+
+def _extract_activity(a: storage.Archive, item: dict, zones: Any) -> dict[str, list]:
+    try:
+        rows = xa.activity(item["id"], item["manifest"], _reader(a, item["dir"], item["sizes"]), item["every"], zones)
+    except Exception:  # noqa: BLE001  (extract_activity never raises on bad data; this is the last guard)
+        log.warning("index: the files of activity %s had a shape fitdata could not read; its detail is left out",
+                    item["id"], exc_info=True)
+        rows = {t: [] for t in xa.TABLES}
+        rows[xa.HEADLINE] = [{"activity_id": item["id"]}]
+    rows[xa.HEADLINE][0]["files_digest"] = item["digest"]
+    return rows
+
+
+def _write_activities(db: sqlite3.Connection, plan: dict[str, Any]) -> tuple[int, int]:
+    """Bring the activity tables in line with the files, inside the open transaction: drop the rows
+    of activities that are gone or changed, and read the changed ones again (one at a time, so
+    memory stays small however many there are). Returns (activities read, samples written)."""
+    if plan.get("full") or not _activity_tables_match(db):
+        for t in xa.TABLES:
+            db.execute(f'DROP TABLE IF EXISTS "{t}"')
+            for s in xa.ddl(t):
+                db.execute(s)
+    # Ids compared as text: an id written "123" in activity.json is stored as the number 123.
+    stored = {str(k): (k, d) for k, d in db.execute(f'SELECT "activity_id", "files_digest" FROM "{xa.HEADLINE}"')}
+    items = plan.get("activities") or []
+    current = {str(i["id"]) for i in items}
+    changed = [i for i in items if stored.get(str(i["id"]), (None, None))[1] != i["digest"]]
+    gone = [(k,) for s, (k, _) in stored.items() if s not in current] + \
+        [(stored[str(i["id"])][0],) for i in changed if str(i["id"]) in stored]
+    for t in xa.TABLES:
+        db.executemany(f'DELETE FROM "{t}" WHERE "activity_id" = ?', gone)
+    a = storage.archive()
+    samples = 0
+    for item in changed:
+        rows = _extract_activity(a, item, plan.get("zones"))
+        for t in xa.TABLES:
+            cols = xa.columns(t)
+            if t == xa.SAMPLES:
+                db.executemany(f'INSERT OR REPLACE INTO "{t}" VALUES ({", ".join("?" * len(cols))})', rows[t])
+                samples += len(rows[t])
+            else:
+                _insert(db, t, cols, rows[t], None)
+    return len(changed), samples

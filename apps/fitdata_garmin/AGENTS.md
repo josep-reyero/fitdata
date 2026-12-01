@@ -22,6 +22,7 @@ fitdata garmin --json day 2026-11-14 --source sleep    # full Garmin data for on
 fitdata garmin --json activity <id>                    # what it was + totals + available sources/files
 fitdata garmin --json activity <id> --source splits
 fitdata garmin --json activity <id> --records --every 10 --columns timestamp,heart_rate,enhanced_speed,enhanced_altitude
+fitdata garmin --json sql "SELECT t, heart_rate, speed_mps FROM garmin_activity_samples WHERE activity_id = <id> AND t % 30 = 0"
 fitdata garmin --json sources                          # what each source means
 fitdata garmin --json schema                           # index tables/columns, then:
 fitdata garmin --json sql "SELECT ... FROM days|activities|garmin_* ..."   # read-only, 1000 rows unless --limit N
@@ -31,7 +32,9 @@ fitdata garmin --json describe                         # every command, its kind
 Guidelines:
 - **Dates:** dates are the user's local calendar days (YYYY-MM-DD). Sleep, HRV and Training
   Readiness for a night are stored on the morning's date.
-- **Size:** `--records` can be large (one row per second). Use `--every` and `--columns`.
+- **Size:** `--records` can be large (one row per second). Use `--every` and `--columns`, or
+  `sql` on `garmin_activity_samples` with a `WHERE activity_id = ...` (and `t % 10 = 0` for a
+  long workout).
 - **Missing values:** `null` means the watch or Garmin had no value, so don't treat it as zero.
   `fitdata garmin day DATE` lists `sources_with_data`.
 - **Garmin's metrics:** numbers like Training Effect, load, VO2 max, readiness and Body Battery
@@ -51,6 +54,18 @@ Guidelines:
   `at` local `HH:MM`, `value`: heart rate, stress, Body Battery, breathing, SpO2 and steps through
   the day, and `sleep_*` series through the night) and `garmin_sleep_stages` (`start`, `until`,
   `stage`), both for the most recent `intraday_days` days only; `garmin_files` lists the stored
+  files. Each workout's detail, one table per part, all keyed by `activity_id` (the `id` of
+  `activities`): `garmin_activities` (one row per activity: sport and sub-sport names, maximum
+  speed, power and cadence, normalized power, elevation and temperature range, Garmin's training
+  effect messages, feel and perceived effort, steps, Body Battery change, and how its detail was
+  made), `garmin_activity_samples` (`t` seconds from the start, `at` local
+  `YYYY-MM-DD HH:MM:SS`, `heart_rate` bpm, `speed_mps`, `cadence` (steps per minute on foot,
+  revolutions per minute on a bike), `power_w`, `altitude_m`, `distance_m`, `temperature_c`;
+  every second for the most recent `activity_seconds_days`, 90 by default, every 10 seconds
+  before), `garmin_activity_hr_zones` (`zone` 1 to 5, `low_bpm`, `high_bpm`, `seconds`) and
+  `garmin_activity_laps` (`lap`, `start_s`, `duration_s`, distance, heart rate, speed, power,
+  cadence, ascent and descent, calories, `type` such as `active`, `rest`, `warmup`). Pace is
+  `1000 / speed_mps` seconds per km. The index holds no GPS positions: the route stays in the
   files. `fitdata garmin --json schema` lists every column. `sql` reads nothing else.
 - **Exit codes:** 0 ok, 1 error, 2 usage (fix the command), 3 not found, 4 not allowed (your
   `MES_ALLOW` level is too low: ask the person), 5 refused for safety, 6 needs a person (with
@@ -72,8 +87,8 @@ Guidelines:
   - `cli.py`: commands, `--json`, SSH forwarding, MES_ALLOW check, exit codes.
   - `describe.py`: command kinds, `describe`, MES_ALLOW. A new command needs a kind here.
   - `errors.py`: error classes and their exit codes.
-  - `config.py`: the per-machine TOML config (`data_dir`, `storage`, `intraday_days`, `[bucket]`,
-    `[remote]`).
+  - `config.py`: the per-machine TOML config (`data_dir`, `storage`, `intraday_days`,
+    `activity_seconds_days`, `[bucket]`, `[remote]`).
   - `paths.py`: archive layout, as Paths and as storage keys.
   - `storage.py`: the one interface to the archive files (plain files or a bucket); key checks.
   - `safefs.py`: how the files backend reaches files: name by name from the opened `garmin/`
@@ -86,6 +101,10 @@ Guidelines:
   - `extract.py`: what the index takes from each day's processed files: the `days` columns
     beyond `day.json` (`DAY_COLUMNS`) and the `garmin_*` tables (`TABLES`, with their DDL). Every
     field is read defensively: a missing, empty, null or odd value becomes NULL, never an error.
+  - `extract_activity.py`: what the index takes from each activity's files (`TABLES`, with their
+    DDL): its headline, samples, time in heart-rate zones and laps, each from the FIT-derived
+    files or Garmin's, with the fallbacks in its docstring. It never reads a position. When what
+    it takes changes, bump `VERSION`, so the next index reads every activity again.
   - `schema.sql`: the exact text `mes db schema --sql` prints for the project's `project.toml`.
     `index` runs its tables and indexes every time, and its views only when they are missing:
     once they exist, `mes db sync` keeps them in line with the project's apps (a second app's rows
@@ -95,7 +114,12 @@ Guidelines:
 - **The shared database:** the index writes only rows with `source = 'fitdata-garmin'` into
   `days__rows` and `activities__rows`, deletes only its own rows, and rebuilds its own
   `garmin_*` tables, all in one `BEGIN IMMEDIATE` transaction. A day whose files cannot be read
-  is logged and keeps its headline numbers; the rebuild carries on. Readers use the views `days` and
+  is logged and keeps its headline numbers; the rebuild carries on. The activity tables are kept
+  between runs: an activity is read again only when its `garmin_activities.files_digest` (its
+  activity.json, the sizes of its detail files, the step its samples are kept at, the account's
+  zones and `extract_activity.VERSION`) changes, or with `index --full`; a table of another shape
+  is made again. A file that cannot be read, or one larger than `MAX_FILE_BYTES`, leaves that part
+  of the activity's detail out (logged). Readers use the views `days` and
   `activities`, never the `__rows` tables. After changing `[tables]` in `project.toml`,
   regenerate `schema.sql` (`uv run python tests/schema_script.py > apps/fitdata_garmin/schema.sql`,
   or `mes db schema --sql`); `tests/test_schema.py` fails until you do.
@@ -116,8 +140,9 @@ Guidelines:
   manifests and the CLI pick it up automatically. A new number in the `days` or `activities`
   table also needs its column in `project.toml`, added at the end of the list (`mes db sync`
   adds columns only at the end), then regenerate `schema.sql`, and its extraction in
-  `extract.py`. A Garmin-only number goes into a `garmin_*` table in `extract.TABLES`; a new
-  table is also listed in `app.toml` (`[data] tables`, and `[ui] tables` for the dashboards).
+  `extract.py`. A Garmin-only number goes into a `garmin_*` table in `extract.TABLES` (an
+  activity's, in `extract_activity.TABLES`); a new table is also listed in `app.toml`
+  (`[data] tables`, and `[ui] tables` for the dashboards).
 - **Dashboards:** every page reads the shared views and the `garmin_*` tables in `[ui] tables`.
   Give each component the `class:` of its family (`sleep`, `stress`, `energy`, `heart`,
   `activity`, `training`, `body`) so its colour matches the other pages. Every page works with a

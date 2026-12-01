@@ -40,7 +40,8 @@ MAKE_FIXTURE = REPO / "ui" / "fixtures" / "make_fixture.py"
 SLUGS = ("overview", "sleep", "health", "workouts")
 SHARED = ("days", "activities")
 GARMIN = ("garmin_sleep", "garmin_daily", "garmin_training", "garmin_body_battery_events", "garmin_samples",
-          "garmin_sleep_stages")
+          "garmin_sleep_stages", "garmin_activities", "garmin_activity_samples", "garmin_activity_hr_zones",
+          "garmin_activity_laps")
 LATEST = "2026-05-04"       # the latest day of both samples
 NO_WATCH = "2026-02-13"     # a day the watch was not worn
 OLD_DAY = "2026-04-01"      # a day with daily numbers but before the window kept through the day

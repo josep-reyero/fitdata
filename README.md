@@ -21,7 +21,8 @@ What it keeps, organised per day:
   VO2 max, race predictions and more.
 - **Activities:** one folder each, holding the original FIT, Garmin's analysis (splits, zones,
   weather...) and a per-sample `records.csv` decoded with Garmin's official FIT SDK.
-- **Index:** a SQLite file you can rebuild at any time, with one row per day and per activity.
+- **Index:** a SQLite file you can rebuild at any time, with one row per day and per activity,
+  and each workout's samples, time in heart-rate zones and laps.
 - **CLI:** `fitdata` reads the archive locally, or on another machine over SSH. `fitdata describe`
   lists every command for an agent.
 - **Dashboards:** web pages over the index that you can change freely, shown by **[my-easy-ui](https://github.com/josep-reyero/my-easy-ui)** (see [`ui/README.md`](ui/README.md)).
@@ -83,11 +84,20 @@ On the machine that keeps the archive:
 data_dir = "~/fitness/data"
 # storage = "files"     # the default; "bucket" keeps the files in a my-bucket-storage bucket
 # intraday_days = 60    # the default; days whose readings through the day and night the index keeps
+# activity_seconds_days = 90   # the default; days whose workouts the index keeps second by second
 ```
 
 The index keeps the readings through the day and the night (heart rate, stress, Body Battery,
 breathing, SpO2, steps and sleep stages) for the most recent `intraday_days` days only, about
 11 MB for 60 days; every older day keeps its daily numbers. `0` keeps none.
+
+Every workout keeps its detail in the index: its samples (heart rate, speed, cadence, power,
+altitude, distance, temperature), its time in heart-rate zones and its laps. The samples are kept
+every second for the workouts of the most recent `activity_seconds_days` days and every 10
+seconds before (`0`: every 10 seconds for all), about 70 bytes a sample: five years of five
+one-hour workouts a week take about 50 MB this way, against about 330 MB at one a second. The
+full series and the route stay in the files: the index holds no GPS positions. Each index run
+reads again only the workouts whose files changed; `fitdata garmin index --full` reads them all.
 
 On any other machine, to read that archive over SSH:
 
@@ -190,6 +200,7 @@ fitdata garmin day 2026-11-14 --source sleep
 fitdata garmin activity 123456789 --source splits
 fitdata garmin activity 123456789 --records --every 10 --columns timestamp,heart_rate,enhanced_altitude
 fitdata garmin sql "SELECT date, steps, resting_hr FROM days ORDER BY date DESC LIMIT 14"
+fitdata garmin sql "SELECT zone, low_bpm, high_bpm, seconds FROM garmin_activity_hr_zones WHERE activity_id = 123456789"
 fitdata garmin sources     # what each source contains
 fitdata garmin schema      # index tables and columns
 fitdata garmin status      # archive overview: days, activities, last sync, login, storage
@@ -201,9 +212,10 @@ fitdata garmin status      # archive overview: days, activities, last sync, logi
 (stress levels, Body Battery, HRV baseline, intensity week), `garmin_training` (readiness and its
 factors, training status and load, VO2 max, scores, race predictions), `garmin_body_battery_events`,
 `garmin_samples` and `garmin_sleep_stages` (readings through the day and the night, kept for the
-most recent `intraday_days`, 60 by default) and `garmin_files`. `fitdata garmin schema` lists every
-column. Numbers come back as Garmin gave them. It returns at most 1000 rows unless
-you pass `--limit N`, and says on stderr when there are more; a query may run for 30 seconds at
+most recent `intraday_days`, 60 by default), each workout's detail (`garmin_activities`,
+`garmin_activity_samples`, `garmin_activity_hr_zones`, `garmin_activity_laps`, keyed by
+`activity_id`) and `garmin_files`. `fitdata garmin schema` lists every column. Numbers come back
+as Garmin gave them. It returns at most 1000 rows unless you pass `--limit N`, and says on stderr when there are more; a query may run for 30 seconds at
 most, in memory only, and one at a time per archive (a second one meanwhile exits 75: try again in
 a moment). Read commands never write to the data folder, so they also work where it is read-only
 (as mes's gate gives it to read requests). There, `sql` takes its lock file `.state/sql.lock`

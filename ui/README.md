@@ -47,8 +47,14 @@ day and per activity, from every app of the project), so a second app's days and
 up on these pages without changing them, and fitdata-garmin's tables listed in its `[ui] tables`:
 `garmin_sleep`, `garmin_daily`, `garmin_training`, `garmin_body_battery_events`, `garmin_samples`
 (readings through the day and the night as `date`, `series`, `at` (local `HH:MM`), `value`) and
-`garmin_sleep_stages`. The tables behind the views (`days__rows`, `activities__rows`) and
-`garmin_files` stay out of the dashboard data.
+`garmin_sleep_stages`; and each workout's detail, keyed by `activity_id` (the `id` of
+`activities`): `garmin_activities` (its sport and sub-sport names, maxima, normalized power,
+temperatures, feel and effort), `garmin_activity_samples` (`t` seconds from the start, `at` local
+`YYYY-MM-DD HH:MM:SS`, `heart_rate`, `speed_mps`, `cadence`, `power_w`, `altitude_m`, `distance_m`,
+`temperature_c`), `garmin_activity_hr_zones` (`zone`, `low_bpm`, `high_bpm`, `seconds`) and
+`garmin_activity_laps`. The tables behind the views (`days__rows`, `activities__rows`) and
+`garmin_files` stay out of the dashboard data. The index has no GPS positions, so no page can
+show a route.
 
 **Look.** `theme.yaml` sets warm paper and ink in light mode and a soft charcoal in dark mode,
 with the system's own fonts (nothing is downloaded). `styles/10-families.css` gives each family
@@ -68,12 +74,17 @@ the end.
 
 ## Try it with the sample data
 
-`fixtures/fitdata-sample.db` is a small made-up index (about 2 MB): 120 days and 34 activities
+`fixtures/fitdata-sample.db` is a small made-up index (about 4 MB): 120 days and 34 activities
 with the same tables, views and columns as a real `fitdata.sqlite`, made from a fake archive with
 the files Garmin gives (sleep, stress, Body Battery, HRV, readiness, training status, weigh-ins
-and the rest), and readings through the day and night for the last 7 days. It includes the gaps a
-real archive has: days without the watch, a missing day, nights without sleep or HRV data, nights
-without SpO2, a sick week, empty and broken files. `fixtures/new-watch/fitdata-new-watch.db` is
+and the rest), and readings through the day and night for the last 7 days. Its workouts have
+their samples (every second for the last 14 days, every 10 seconds before), zones and laps:
+among them a 39-minute run with GPS in its files, a ride with power and cadence, a strength
+session without distance, a run without heart rate, a hike with Garmin's chart series only (no
+FIT file), and workouts whose zones come from the account's zones or whose laps come from the
+FIT. It includes the gaps a real archive has: days without the watch, a missing day, nights
+without sleep or HRV data, nights without SpO2, a sick week, empty and broken files.
+`fixtures/new-watch/fitdata-new-watch.db` is
 the same for an account that has just started: the watch put on at 10:40 on the first of 5
 days, 4 nights of sleep, no activities, no weigh-ins, no HRV baseline or training status yet.
 None of it comes from a real watch. (It ends in `.db` because the repository's `.gitignore` keeps every
@@ -149,6 +160,12 @@ Tips that keep the numbers honest:
 - Readings through the day (`garmin_samples`, `garmin_sleep_stages`) exist only for the most
   recent `intraday_days` days (60 by default); older days have their daily numbers only. Give
   their panels `hide_empty: true`, so an older day leaves them out.
+- A workout's samples are every second for the most recent `activity_seconds_days` (90 by
+  default) and every 10 seconds before (`garmin_activities.samples_every_s` says which). A
+  workout may have no samples, no zones or no laps (an indoor workout has no distance, a
+  strength session no speed, a run with the strap off no heart rate): `hide_empty: true` again.
+  Pace is `1000.0 / nullif(speed_mps, 0)` seconds per km; cadence is steps per minute on foot and
+  revolutions per minute on a bike.
 - The chosen day: `WITH sel AS (SELECT min(:day, (SELECT max(date) FROM days WHERE has_data = 1)) AS d)`
   shows the latest day with data when the chosen one has not synced yet.
 - Compare with your usual only once it exists: count the days it is made of and return the
@@ -174,8 +191,9 @@ Tips that keep the numbers honest:
 
 Both samples are made by `fixtures/make_fixture.py`. It writes a fake archive into a temporary
 folder and runs fitdata-garmin's own indexer on it (`fitdata garmin index`, keeping 7 days of
-readings through the day, with the tables of `apps/fitdata_garmin/schema.sql`), so their tables,
-views and columns always match the real index:
+readings through the day and 14 days of workouts second by second, with the tables of
+`apps/fitdata_garmin/schema.sql`), so their tables, views and columns always match the real
+index:
 
 ```sh
 uv run python ui/fixtures/make_fixture.py                       # fixtures/fitdata-sample.db

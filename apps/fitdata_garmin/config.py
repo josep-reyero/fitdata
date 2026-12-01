@@ -16,6 +16,11 @@ File: $FITDATA_CONFIG or ~/.config/fitdata/config.toml
     # 0 keeps none). Older days keep their daily numbers; the series stay in the files.
     intraday_days = 60
 
+    # Optional: for how many of the archive's most recent days the index keeps each workout's
+    # samples (heart rate, speed, power, ...) every second (default 90). Older workouts keep one
+    # sample every 10 seconds; the full series stays in the files.
+    activity_seconds_days = 90
+
     [bucket]                           # only used with storage = "bucket"
     store = "~/fitness/data/store"     # default: <data_dir>/store
     name = "archive"                   # default shown
@@ -27,7 +32,7 @@ File: $FITDATA_CONFIG or ~/.config/fitdata/config.toml
     command = "~/.local/bin/fitdata"   # fitdata on that machine (default shown)
 
 Environment overrides: FITDATA_DATA_DIR, FITDATA_STORAGE, FITDATA_REMOTE (host; "" disables),
-FITDATA_INTRADAY_DAYS.
+FITDATA_INTRADAY_DAYS, FITDATA_ACTIVITY_SECONDS_DAYS.
 
 The archive's location is fitdata's own setting. my-easy-software (mes) and its dashboards find
 the same folder through `[projects.fitdata] data_dir` in ~/.config/mes/config.toml (see README).
@@ -54,6 +59,7 @@ STORAGE_KINDS = ("files", "bucket")
 BUCKET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")  # my-bucket-storage's bucket names
 DEFAULT_INTRADAY_DAYS = 60
 MAX_INTRADAY_DAYS = 3660
+DEFAULT_ACTIVITY_SECONDS_DAYS = 90
 
 
 @dataclass(frozen=True)
@@ -66,6 +72,7 @@ class Config:
     bucket_store: Path | None = None
     bucket_name: str = DEFAULT_BUCKET
     intraday_days: int = DEFAULT_INTRADAY_DAYS
+    activity_seconds_days: int = DEFAULT_ACTIVITY_SECONDS_DAYS
 
     @property
     def store_dir(self) -> Path:
@@ -115,20 +122,29 @@ def load() -> Config:
         raise ConfigProblem(f"[bucket] name in {path} is {str(name)[:40]!r}, which is not a bucket name.",
                             hint='Use 2-63 lowercase letters, digits and "-", for example name = "archive".')
     store = Path(bucket["store"]).expanduser() if bucket.get("store") else None
-    intraday = os.environ.get("FITDATA_INTRADAY_DAYS") or raw.get("intraday_days", DEFAULT_INTRADAY_DAYS)
-    try:
-        intraday = int(intraday) if not isinstance(intraday, bool) else None
-    except (TypeError, ValueError):
-        intraday = None
-    if intraday is None or not 0 <= intraday <= MAX_INTRADAY_DAYS:
-        raise ConfigProblem(f"intraday_days in {path} (or FITDATA_INTRADAY_DAYS) is not a whole number from 0 to "
-                            f"{MAX_INTRADAY_DAYS}, so fitdata stopped without doing anything.",
-                            hint=f"Set intraday_days = {DEFAULT_INTRADAY_DAYS} (the default), or leave it out.")
+    intraday = _days_setting(raw, path, "intraday_days", DEFAULT_INTRADAY_DAYS)
+    seconds = _days_setting(raw, path, "activity_seconds_days", DEFAULT_ACTIVITY_SECONDS_DAYS)
     cfg = Config(path=path, data_dir=data_dir, remote_host=host,
                  remote_command=remote.get("command", DEFAULT_REMOTE_COMMAND),
-                 storage=storage, bucket_store=store, bucket_name=name, intraday_days=intraday)
+                 storage=storage, bucket_store=store, bucket_name=name, intraday_days=intraday,
+                 activity_seconds_days=seconds)
     _check_store_location(cfg)
     return cfg
+
+
+def _days_setting(raw: dict, path: Path, name: str, default: int) -> int:
+    """A number of days from the config (or FITDATA_<NAME>), from 0 to MAX_INTRADAY_DAYS."""
+    env = f"FITDATA_{name.upper()}"
+    value = os.environ.get(env) or raw.get(name, default)
+    try:
+        value = int(value) if not isinstance(value, bool) else None
+    except (TypeError, ValueError):
+        value = None
+    if value is None or not 0 <= value <= MAX_INTRADAY_DAYS:
+        raise ConfigProblem(f"{name} in {path} (or {env}) is not a whole number from 0 to "
+                            f"{MAX_INTRADAY_DAYS}, so fitdata stopped without doing anything.",
+                            hint=f"Set {name} = {default} (the default), or leave it out.")
+    return value
 
 
 def data_dir_only() -> Path:

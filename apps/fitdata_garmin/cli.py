@@ -117,7 +117,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--max-days", type=int, default=60, help="most days to fetch in this run")
     s.add_argument("--until", help="oldest date to reach")
     sub.add_parser("account", help="refresh profile, devices, zones, gear")
-    sub.add_parser("index", help="rebuild the SQLite index")
+    s = sub.add_parser("index", help="rebuild the SQLite index")
+    s.add_argument("--full", action="store_true", help="read every activity's files again, not only those that "
+                   "changed")
     s = sub.add_parser("migrate-storage", help="move the archive between plain files and a bucket (copies, "
                        "checks every object, then switches; never deletes the old copy)")
     s.add_argument("--to", required=True, choices=["bucket", "files"], help="where the archive should live")
@@ -343,7 +345,7 @@ def _main(argv: list[str], forwarded: bool = False) -> int:
     _setup_logging(args.verbose)
     from . import index
     if args.cmd == "index":
-        index.rebuild()
+        index.rebuild(full=args.full)
         return 0
     if args.cmd == "migrate-storage":
         from .migrate import migrate

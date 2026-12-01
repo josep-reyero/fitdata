@@ -375,6 +375,12 @@ def schema() -> dict[str, Any]:
                      "Garmin's daily detail (one row per date), garmin_body_battery_events what changed Body "
                      "Battery, and garmin_samples (date, series, at, value) and garmin_sleep_stages the series "
                      "through the day and the night for the most recent days only (intraday_days, default 60). "
+                     "Each workout's detail is keyed by activity_id (activities.id): garmin_activities (one row "
+                     "each: sport names, maxima, normalized power, feel, how its detail was made), "
+                     "garmin_activity_samples (t seconds from the start, at 'YYYY-MM-DD HH:MM:SS' local, heart_rate "
+                     "bpm, speed_mps, cadence (steps/min on foot, rpm on a bike), power_w, altitude_m, distance_m, "
+                     "temperature_c; every second for the most recent activity_seconds_days, default 90, every 10 s "
+                     "before), garmin_activity_hr_zones and garmin_activity_laps; no GPS positions. "
                      "Times are local, 'YYYY-MM-DD HH:MM'. days.date and activities.date are local calendar dates "
                      "(YYYY-MM-DD). Full detail lives in the JSON/FIT files: use `fitdata day DATE --source "
                      "NAME` and `fitdata activity ID --source NAME|--records`."}
